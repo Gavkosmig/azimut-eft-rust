@@ -1,0 +1,778 @@
+'use strict';
+let mode = 'all',
+  trader = '',
+  near = false,
+  term = '',
+  starred = false,
+  projectTab = 'H',
+  groupIndex = 0,
+  groups = [],
+  keyCapture = -1;
+const norm = (t) => String(t).toLowerCase().replace(/ё/g, 'е').replace(/[-" ]/g, '');
+const match = (t) => norm(t).includes(norm(term));
+const money = (x) =>
+  x > 0 ? Math.round(x).toLocaleString('ru') + ' ₽' : x < 0 ? 'Не продаётся' : 'Нет цены';
+const quote = (x) => quotes[x.id] || [x.price, x.scan, x.avg];
+function openPage(id) {
+  popup();
+  picking = false;
+  keyCapture = -1;
+  if (id !== page) {
+    term = '';
+    selected = '';
+    $('#toast').className = '';
+  }
+  page = id;
+  header();
+  hud();
+  if (!market && ['loot', 'hide'].includes(id)) send('economy');
+  if (id === 'replay') send('recent');
+  renderPage();
+}
+function renderPage() {
+  let el = $('#screen');
+  el.className = page === 'map' ? '' : 'open';
+  if (page === 'map') {
+    el.innerHTML = '';
+    return;
+  }
+  let active = document.activeElement,
+    typing = active?.id === 'query',
+    cursor = active?.selectionStart;
+  let offsets = ['#left', '#detail', '.grid'].map((x) => $(x)?.scrollTop || 0);
+  let title = {
+    tasks: 'Журнал заданий',
+    room: 'Комнаты и ключи',
+    loot: 'Лут и цены',
+    hide: 'Убежище и покупки',
+    gear: 'Настройки',
+    replay: 'Архив рейдов',
+  }[page];
+  let view = {
+    tasks: journal,
+    room: keyPage,
+    loot: lootPage,
+    hide: projectPage,
+    gear: preferences,
+    replay: historyPage,
+  }[page]();
+  el.innerHTML =
+    '<div class="between"><div><div class="mono accent" style="margin-bottom:7px">' +
+    esc(m.name) +
+    ' / ' +
+    pages[page][1] +
+    '</div><h1>' +
+    title +
+    '</h1></div>' +
+    btn('page:map', icon('back') + 'К карте', 'outlined') +
+    '</div>' +
+    view;
+  ['#left', '#detail', '.grid'].forEach((x, i) => {
+    if ($(x)) $(x).scrollTop = offsets[i];
+  });
+  if (typing && $('#query')) {
+    $('#query').focus();
+    $('#query').setSelectionRange(cursor, cursor);
+  }
+}
+const searchBox = (hint) =>
+  '<input type="search" id="query" placeholder="' + hint + '" value="' + esc(term) + '">';
+const split = (left, detail) =>
+  '<div class="split"><div id="left">' +
+  (left || '<div class="empty">Ничего не найдено</div>') +
+  '</div><div id="detail">' +
+  detail +
+  '</div></div>';
+const mapName = (id) => cat.maps.find((m) => m.id === id)?.name;
+function journal() {
+  const filtered = cat.quests.filter(
+    (q) =>
+      match(q.name + ' ' + q.trader) &&
+      (!trader || trader === q.trader) &&
+      (!near || q.goals.some((o) => o.maps.includes(m.id) || o.points[m.id])),
+  );
+  let status = (q) => (S.done.includes(q.id) ? 'done' : S.active.includes(q.id) ? 'active' : 'all');
+  let list = filtered.filter((q) => (mode === 'all' ? status(q) !== 'done' : status(q) === mode));
+  const traders = [...new Set(cat.quests.map((q) => q.trader))].sort();
+  const q = list.find((x) => x.id === selected) || list[0];
+  let nav =
+    '<div class="toolbar">' +
+    searchBox('Поиск задания или торговца') +
+    '<select id="trader">' +
+    opt('', 'Все торговцы', !trader) +
+    traders.map((t) => opt(t, t, t === trader)).join('') +
+    '</select>' +
+    btn('near', icon('pin', 14) + m.name, near ? 'active' : 'outlined') +
+    tabs(
+      'mode',
+      { all: 'Каталог', active: 'В плане · ' + S.active.length, done: 'Выполнено · ' + S.done.length },
+      mode,
+    ) +
+    '</div>';
+  if (!q)
+    return (
+      nav +
+      '<div class="empty">' +
+      (mode === 'done'
+        ? 'Завершённые задания появятся здесь.'
+        : 'Измените фильтры или выберите задание из каталога.') +
+      '</div>'
+    );
+  let st = status(q);
+  let first = q.goals.flatMap((o) => o.maps).find(mapName) || m.id;
+  let detail =
+    '<div class="card cover" style="background-image:linear-gradient(90deg,#1d251dfc,#202920b3),url(https://maps.local/maps/' +
+    first +
+    '.png)"><div class="mono accent">' +
+    esc(q.trader) +
+    '</div><h2>' +
+    esc(q.name) +
+    '</h2><small>Уровень ' +
+    q.level +
+    '　 /　 ' +
+    Number(q.xp).toLocaleString('ru') +
+    ' опыта</small></div>';
+  detail +=
+    '<div class="actions">' +
+    (st === 'done'
+      ? btn('restore:' + q.id, icon('back') + 'Вернуть в план', 'primary')
+      : btn(
+          'track:' + q.id,
+          st === 'active' ? 'Снять отслеживание' : 'Отслеживать',
+          st === 'active' ? 'outlined' : 'primary',
+        ) + btn('finish:' + q.id, icon('check') + 'Завершить', 'outlined')) +
+    '</div>';
+  detail +=
+    cap('Цели задания') +
+    '<div class="list">' +
+    q.goals
+      .map((o) => {
+        let points = Object.keys(o.points).filter(mapName);
+        let done = S.checked.includes(o.id);
+        let why = o.maps.map(mapName).filter(Boolean).join(' · ') || 'Без привязки к карте';
+        return (
+          '<div class="row ' +
+          (done ? 'taken' : '') +
+          '" data-a="check:' +
+          o.id +
+          '">' +
+          tick(done) +
+          '<div class="grow"><b>' +
+          esc(o.text) +
+          '</b><small>' +
+          esc(why) +
+          '</small><div class="actions">' +
+          points
+            .map((loc) =>
+              btn(
+                'goto:' + loc + ',' + o.points[loc][0].join(','),
+                icon('pin', 15) + mapName(loc),
+                'soft spaced',
+              ),
+            )
+            .join('') +
+          '</div></div></div>'
+        );
+      })
+      .join('') +
+    '</div>';
+  return (
+    nav +
+    split(
+      list
+        .map(
+          (x) =>
+            '<div class="row ' +
+            (x === q ? 'active' : '') +
+            '" data-a="select:' +
+            x.id +
+            '"><div class="grow"><b>' +
+            esc(x.name) +
+            '</b><small>' +
+            esc(x.trader) +
+            ' · ур. ' +
+            x.level +
+            '</small></div>' +
+            (status(x) === 'active' ? '<i class="led ok"></i>' : '') +
+            icon('right', 15) +
+            '</div>',
+        )
+        .join(''),
+      detail,
+    )
+  );
+}
+function keyPage() {
+  let list = roomList().filter((s) => match(s.key + s.name + s.extra));
+  return (
+    '<div class="toolbar">' +
+    searchBox('Название ключа, комнаты или лута') +
+    '<span class="pill">' +
+    list.length +
+    ' дверей</span></div><div class="grid">' +
+    (list
+      .map(
+        (s) =>
+          '<div class="card">' +
+          roomRow(s, s.i, true) +
+          '<div class="actions">' +
+          btn('inspect:' + s.i, icon('focus', 15) + 'На карте', 'outlined') +
+          btn('room:' + s.i, S.rooms.includes(m.id + '/' + s.i) ? 'Убрать' : 'В маршрут', 'soft') +
+          '</div></div>',
+      )
+      .join('') || '<p class="empty">Нет подходящих дверей на этой карте.</p>') +
+    '</div>'
+  );
+}
+function lootPage() {
+  if (!market) return '<p class="empty">Загрузка каталога…</p>';
+  let ids = market.items.filter(
+    (x) => (!starred || S.stars.includes(x.id)) && match(x.name + x.short + x.slug),
+  );
+  let score = (x) =>
+    (norm(x.short) === norm(term) ? 1e10 : 0) +
+    (market.spots[x.id]?.[m.id] ? 1e8 : 0) +
+    quote(x)[0] / x.slots;
+  ids.sort((a, b) => score(b) - score(a));
+  let item = ids.find((x) => x.id === selected) || ids[0];
+  let nav =
+    '<div class="toolbar">' +
+    searchBox('Поиск по названию или сокращению') +
+    btn('starred', icon('star', 16) + 'Избранное', starred ? 'active' : 'outlined') +
+    btn('prices', icon('refresh', 16) + 'Обновить', 'outlined') +
+    '</div>';
+  if (!item)
+    return (
+      nav + '<div class="empty">Предметов нет. Измените запрос или добавьте предметы в избранное.</div>'
+    );
+  let q = quote(item),
+    spots = market.spots[item.id] || {};
+  let detail =
+    '<div class="card"><div class="between"><span class="pill green">' +
+    esc(item.short) +
+    '</span>' +
+    ib('star:' + item.id, 'star', 'Избранное', S.stars.includes(item.id) ? 'active' : 'soft') +
+    '</div><h2 class="spaced">' +
+    esc(item.name) +
+    '</h2>' +
+    cap('Барахолка · PvP') +
+    '<h1 class="accent">' +
+    money(q[0]) +
+    '</h1><p>' +
+    money(q[0] / item.slots) +
+    ' за ячейку · ' +
+    item.slots +
+    ' яч.</p><small>Средняя за сутки · ' +
+    money(q[2]) +
+    '<br>Сканирование · ' +
+    (q[1] ? new Date(q[1]).toLocaleString('ru') : 'нет данных') +
+    (Date.now() - Date.parse(q[1]) > 86400000 ? ' · старше суток' : '') +
+    '</small></div>' +
+    cap('Возможные места появления') +
+    '<div class="list">' +
+    (Object.keys(spots)
+      .filter(mapName)
+      .sort((a, b) => spots[b].length - spots[a].length)
+      .map(
+        (k) =>
+          '<div class="row" data-a="find:' +
+          item.id +
+          ',' +
+          k +
+          '">' +
+          icon('pin', 16) +
+          '<b class="grow">' +
+          mapName(k) +
+          '</b><small>' +
+          spots[k].length +
+          ' точек</small>' +
+          icon('right', 14) +
+          '</div>',
+      )
+      .join('') ||
+      '<p class="empty">Нет координат свободного лута. Предмет может встречаться в контейнерах.</p>') +
+    '</div>';
+  return (
+    nav +
+    split(
+      ids
+        .slice(0, 200)
+        .map(
+          (x) =>
+            '<div class="row ' +
+            (x === item ? 'active' : '') +
+            '" data-a="select:' +
+            x.id +
+            '">' +
+            ib('star:' + x.id, 'star', 'Избранное', S.stars.includes(x.id) ? 'active' : '') +
+            '<div class="grow"><b>' +
+            esc(x.name) +
+            '</b><small>' +
+            esc(x.short) +
+            ' · ' +
+            money(quote(x)[0]) +
+            '</small></div></div>',
+        )
+        .join('') +
+        (ids.length > 200
+          ? '<p class="empty">Первые 200 из ' + ids.length + '. Уточните запрос.</p>'
+          : ''),
+      detail,
+    )
+  );
+}
+function projectPage() {
+  if (!market) return '<p class="empty">Загрузка…</p>';
+  const nav =
+    '<div class="toolbar">' +
+    tabs(
+      'projectTab',
+      { H: 'Убежище', Q: 'Будущие задания', buy: 'Покупки · ' + S.projects.length },
+      projectTab,
+    ) +
+    searchBox('Фильтр по названию') +
+    '</div>';
+  const val = (p) => (p.options.includes(S.choices[p.id]) ? S.choices[p.id] : p.options[0]);
+  if (projectTab === 'buy') {
+    let needs = {},
+      total = 0;
+    for (let id of S.projects)
+      for (let p of market.projects[id]?.parts || []) {
+        let item = market.by[val(p)];
+        if (!item) continue;
+        let key = item.id + '-' + Number(p.fir);
+        let x = (needs[key] ??= { key, item, qty: 0, fir: p.fir, from: [] });
+        x.qty += p.qty;
+        x.from.push(market.projects[id].name);
+      }
+    let rows = Object.values(needs)
+      .map((x) => {
+        let have = Math.min(S.have[x.key] || 0, x.qty),
+          left = x.qty - have;
+        total += Math.max(0, quote(x.item)[0]) * left;
+        if (!match(x.item.name)) return '';
+        return (
+          '<div class="row"><div class="grow"><b>' +
+          esc(x.item.name) +
+          '</b>' +
+          (x.fir ? ' <span class="pill green">Из рейда</span>' : '') +
+          '<small>' +
+          esc(x.from.join(', ')) +
+          '</small></div><input type="number" min="0" max="' +
+          x.qty +
+          '" value="' +
+          have +
+          '" data-have="' +
+          x.key +
+          '" style="width:105px"> / ' +
+          x.qty +
+          ib('have:' + x.key + ',' + x.qty, 'check', 'Собрано') +
+          '</div>'
+        );
+      })
+      .join('');
+    return (
+      nav +
+      '<h3 class="spaced">Оценка остатка · ' +
+      money(total) +
+      '</h3><div class="scroll"><div class="list">' +
+      (rows || '<p class="empty">Добавьте уровень убежища или задание из соседних вкладок.</p>') +
+      '</div></div>'
+    );
+  }
+  let projects = Object.values(market.projects)
+    .filter((p) => p.kind === projectTab && match(p.name))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru') || a.level - b.level);
+  let p = projects.find((p) => p.id === selected) || projects[0];
+  if (!p) return nav + 'Нет совпадений';
+  return (
+    nav +
+    split(
+      projects
+        .map(
+          (x) =>
+            '<div class="row ' +
+            (x === p ? 'active' : '') +
+            '" data-a="select:' +
+            x.id +
+            '"><b class="grow">' +
+            esc(x.name) +
+            '</b><small>ур. ' +
+            x.level +
+            '</small>' +
+            ib(
+              'project:' + x.id,
+              S.projects.includes(x.id) ? 'check' : 'plus',
+              'Список покупок',
+              S.projects.includes(x.id) ? 'active' : 'soft',
+            ) +
+            '</div>',
+        )
+        .join(''),
+      '<div class="card"><h2>' +
+        esc(p.name) +
+        ' · ' +
+        p.level +
+        '</h2>' +
+        btn(
+          'project:' + p.id,
+          S.projects.includes(p.id) ? 'Убрать из покупок' : 'Добавить в покупки',
+          'primary spaced',
+        ) +
+        p.parts
+          .map(
+            (part) =>
+              '<div class="row"><span class="pill">' +
+              part.qty +
+              '×</span><div class="grow">' +
+              (part.options.length === 1
+                ? esc(market.by[part.options[0]]?.name)
+                : '<select data-part="' +
+                  part.id +
+                  '">' +
+                  part.options.map((id) => opt(id, market.by[id]?.name, val(part) === id)).join('') +
+                  '</select>') +
+              '<small>' +
+              (part.fir ? 'Найти в рейде · ' : '') +
+              money(quote(market.by[val(part)])[0]) +
+              '</small></div></div>',
+          )
+          .join('') +
+        '</div>',
+    )
+  );
+}
+function historyPage() {
+  groups = [];
+  for (let s of historyShots) {
+    let last = groups.at(-1);
+    if (!last || s.t - last.at(-1).t > 45 * 60 * 1000) groups.push([s]);
+    else last.push(s);
+  }
+  groups.reverse();
+  let group = groups[groupIndex] || groups[0] || [];
+  return (
+    '<div class="toolbar">' +
+    btn('folder', icon('folder') + 'Папка снимков', 'outlined') +
+    btn('archive', 'Убрать снимки…', 'outlined warn') +
+    '</div><small>' +
+    esc(W.dir) +
+    '</small><br>' +
+    split(
+      groups
+        .map(
+          (s, i) =>
+            '<div class="row ' +
+            (group === s ? 'active' : '') +
+            '" data-a="history:' +
+            i +
+            '">' +
+            icon('replay') +
+            '<div class="grow">' +
+            new Date(s[0].t).toLocaleString('ru') +
+            '<small>Снимков · ' +
+            s.length +
+            '</small></div></div>',
+        )
+        .join(''),
+      '<div class="card"><h2>Повтор пути</h2><p>Снимки разделены по паузам от 45 минут. Откройте локацию рейда на карте перед просмотром.</p>' +
+        (group.length
+          ? btn('replay', icon('play') + 'Показать путь', 'primary')
+          : '<small>Нет распознанных снимков EFT.</small>') +
+        '</div>' +
+        group
+          .map(
+            (f, i) =>
+              '<div class="row" data-a="replay:' +
+              i +
+              '">' +
+              icon('camera') +
+              '<span class="grow">' +
+              new Date(f.t).toLocaleTimeString('ru') +
+              '</span><span class="mono">X ' +
+              f.p[0].toFixed(1) +
+              '　Z ' +
+              f.p[1].toFixed(1) +
+              '</span></div>',
+          )
+          .join(''),
+    )
+  );
+}
+
+function preferences() {
+  let cfg = W.config || {},
+    keys = [
+      'Сквозные клики',
+      'Миникарта',
+      'Окно плана',
+      'Задания',
+      'К отряду',
+      'Линия маршрута',
+      'Тайники',
+      'Поиск лута',
+    ];
+  const range = (k, t, from, to, n, suffix) =>
+    '<label class="pref">' +
+    t +
+    ' <input type="range" id="' +
+    k +
+    '" min="' +
+    from +
+    '" max="' +
+    to +
+    '" value="' +
+    (cfg[k] || n) +
+    '"><b>' +
+    (cfg[k] || n) +
+    suffix +
+    '</b></label>';
+  return (
+    '<div class="grid spaced"><div><div class="card"><h3>Миникарта</h3><p>Миникарта остаётся поверх игры. Большое окно можно перенести на второй монитор.</p>' +
+    range('size', 'Размер', 260, 800, 380, ' px') +
+    range('alpha', 'Видимость', 25, 100, 97, '%') +
+    tabs('shape', { square: 'Квадрат', round: 'Круг', tactical: 'Сетка' }, S.shape || 'square') +
+    '<div class="pref">Пропускать клики в игре' +
+    btn('auto', tick(cfg.auto), 'square') +
+    '</div><div class="pref">Пропускать всегда' +
+    btn('pass', tick(W.pass), 'square') +
+    '</div>' +
+    btn('mini', miniOpen ? 'Скрыть миникарту' : 'Показать миникарту', 'primary wide') +
+    '</div>' +
+    '<div class="card"><h3>Снимки EFT</h3><p>' +
+    esc(W.dir) +
+    '</p><div class="actions">' +
+    btn('folder', 'Сменить папку', 'outlined') +
+    btn('archive', 'Убрать все…', 'outlined warn') +
+    '</div><small class="spaced">Распознаются PNG с координатами в имени. Снимки перемещаются в подпапку «Корзина Азимута».</small></div><div class="card"><h3>Перенос прогресса</h3><p>Добавить задания и отметки из установленного Азимута 1.2.0.</p>' +
+    btn('import', 'Импортировать журнал', 'outlined') +
+    '</div></div>' +
+    '<div><div class="card"><h3>Отряд</h3><p>IPv4 напарников через запятую. Обмен по UDP 42951 без шифрования. Используйте доверенную сеть или VPN.</p><input type="text" id="peers" placeholder="192.168.1.12, 192.168.1.18" value="' +
+    esc(cfg.peers) +
+    '">' +
+    btn('savePeers', 'Применить', 'outlined spaced') +
+    '<div id="roster">' +
+    roster() +
+    '</div></div>' +
+    '<div class="card"><h3>Горячие клавиши</h3><small>F1–F11 или Ctrl / Alt с буквой или цифрой. Delete снимает назначение.</small>' +
+    keys
+      .map(
+        (k, i) =>
+          '<div class="pref">' +
+          k +
+          btn('capture:' + i, keyCapture === i ? 'Нажмите…' : esc(W.keys?.[i] || '—'), 'soft') +
+          '</div>',
+      )
+      .join('') +
+    '</div>' +
+    btn('quit', 'Выйти из Азимута', 'outlined wide') +
+    '</div></div>'
+  );
+}
+function roster() {
+  return members
+    .map(
+      (p) =>
+        '<div class="row"><i class="led ' +
+        (p.online ? 'ok' : '') +
+        '"></i><b>#' +
+        p.id +
+        ' ' +
+        esc(p.ip) +
+        '</b><small>' +
+        esc(p.online ? mapName(p.map) || 'В сети' : 'Нет связи') +
+        '</small></div>',
+    )
+    .join('');
+}
+function renderPeers() {
+  if ($('#roster')) $('#roster').innerHTML = roster();
+}
+function pageAction(k, v) {
+  let [a, b, c] = v.split(',');
+  switch (k) {
+    case 'import':
+      if (
+        confirm(
+          'Объединить отметки заданий с профилем установленного Азимута 1.2.0? Выполненные задания получат приоритет. Исходный профиль не изменится.',
+        )
+      )
+        send('import');
+      return;
+    case 'select':
+      selected = v;
+      renderPage();
+      $('#detail').scrollTop = 0;
+      return;
+    case 'mode':
+      mode = v;
+      selected = '';
+      break;
+    case 'near':
+      near = !near;
+      break;
+    case 'track':
+      toggle(S.active, v);
+      update();
+      break;
+    case 'finish':
+      S.active = S.active.filter((id) => id !== v);
+      if (!S.done.includes(v)) S.done.push(v);
+      update();
+      toast('Задание перенесено в «Выполнено»');
+      break;
+    case 'restore':
+      S.done = S.done.filter((id) => id !== v);
+      if (!S.active.includes(v)) S.active.push(v);
+      mode = 'active';
+      selected = v;
+      update();
+      break;
+    case 'goto':
+      switchMap(a);
+      if (m.id === a) {
+        mark = { p: [+b, +c], until: Date.now() + 15000 };
+        focus(mark.p);
+        setTimeout(draw, 15100);
+        toast('Точка цели · ' + m.name);
+      }
+      return;
+    case 'starred':
+      starred = !starred;
+      break;
+    case 'star':
+      toggle(S.stars, v);
+      save();
+      redraw();
+      break;
+    case 'find':
+      switchMap(b);
+      if (m.id === b) {
+        selectedItem = a;
+        lootIndex = 0;
+        focus(market.spots[a][b][0], 2.35);
+        redraw();
+      }
+      return;
+    case 'projectTab':
+      projectTab = v;
+      term = '';
+      selected = '';
+      break;
+    case 'project':
+      toggle(S.projects, v);
+      save();
+      break;
+    case 'have':
+      S.have[a] = Number(b);
+      save();
+      break;
+    case 'history':
+      groupIndex = +v;
+      break;
+    case 'replay': {
+      stopReplay();
+      track = groups[groupIndex] || groups[0];
+      frame = +v || 0;
+      replaying = true;
+      openPage('map');
+      resetView();
+      hud();
+      header();
+      return;
+    }
+    case 'shape':
+      S.shape = v;
+      save();
+      redraw();
+      break;
+    case 'capture':
+      keyCapture = +v;
+      break;
+    case 'auto':
+      send('config', { auto: !W.config?.auto });
+      return;
+    case 'savePeers':
+      send('squad', { value: $('#peers').value.trim() });
+      return;
+    default:
+      return;
+  }
+  renderPage();
+}
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (keyCapture < 0) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (['Control', 'Alt', 'Shift'].includes(e.key)) return;
+    if (e.key === 'Escape') {
+      keyCapture = -1;
+      renderPage();
+      return;
+    }
+    let vk = e.key.toUpperCase();
+    if (
+      vk !== 'DELETE' &&
+      !/^F([1-9]|10|11)$/.test(vk) &&
+      !((e.ctrlKey || e.altKey) && /^(Key[A-Z]|Digit[0-9])$/.test(e.code))
+    ) {
+      toast('Выберите функциональную клавишу или сочетание');
+      return;
+    }
+    if (e.code.startsWith('Key') || e.code.startsWith('Digit')) vk = e.code.slice(-1);
+    let keys = Array.from({ length: 8 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
+    let text =
+      vk === 'DELETE'
+        ? ''
+        : (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + vk;
+    if (text && keys.some((s, i) => i !== keyCapture && s === text)) {
+      toast('Уже назначено другому действию');
+      return;
+    }
+    keys[keyCapture] = text;
+    keyCapture = -1;
+    send('keys', { value: keys });
+  },
+  true,
+);
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.id === 'query') {
+    term = el.value;
+    selected = '';
+    renderPage();
+    if ($('#left')) $('#left').scrollTop = 0;
+  }
+  if (el.id === 'frame') {
+    frame = Number(el.value);
+    fitTeam();
+    header();
+    draw();
+  }
+  if (['size', 'alpha'].includes(el.id))
+    el.nextElementSibling.textContent = el.value + (el.id === 'size' ? ' px' : '%');
+});
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.id === 'trader') {
+    trader = el.value;
+    renderPage();
+  }
+  if (el.id === 'exit') {
+    S.exit = el.value;
+    update();
+  }
+  if (el.dataset.part) {
+    S.choices[el.dataset.part] = el.value;
+    save();
+    renderPage();
+  }
+  if (el.dataset.have) {
+    S.have[el.dataset.have] = Math.max(0, Math.min(+el.max, Math.floor(+el.value)));
+    save();
+    renderPage();
+  }
+  if (el.id === 'size' || el.id === 'alpha') send('config', { [el.id]: Number(el.value) });
+});

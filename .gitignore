@@ -1,0 +1,9 @@
+/target/
+/dist/
+/obj/
+/Data/
+/QA/
+/previews/*
+!/previews/board.png
+!/previews/mini.png
+*.log

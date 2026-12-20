@@ -1,0 +1,949 @@
+'use strict';
+let page = 'map',
+  tab = 'route',
+  W = {},
+  selected = '',
+  historyShots = [],
+  rest = false,
+  hasFolder = false,
+  miniOpen = false,
+  replayTimer,
+  notification;
+const esc = (s) => String(s ?? '').replace(/[<>"'&]/g, (c) => '&#' + c.charCodeAt(0) + ';');
+const send = (cmd, params = {}) => window.chrome.webview.postMessage({ cmd, ...params });
+const btn = (a, html, cl = '', title = '') =>
+  '<button data-a="' + esc(a) + '" class="' + cl + '" title="' + esc(title) + '">' + html + '</button>';
+const ib = (a, i, title, cl = '') => btn(a, icon(i), 'square ' + cl, title);
+const cap = (s) => '<div class="kicker">' + esc(s) + '</div>';
+const opt = (id, name, on) =>
+  '<option value="' + esc(id) + '" ' + (on ? 'selected' : '') + '>' + esc(name) + '</option>';
+const tick = (b) => '<i class="tick ' + (b ? 'on' : '') + '">' + (b ? icon('check', 15) : '') + '</i>';
+const toggle = (array, x) => {
+  let i = array.indexOf(x);
+  if (i < 0) array.push(x);
+  else array.splice(i, 1);
+};
+const tabs = (prefix, values, val) =>
+  '<div class="tabs">' +
+  Object.entries(values)
+    .map(([id, t]) => btn(prefix + ':' + id, t, id === val ? 'active' : ''))
+    .join('') +
+  '</div>';
+const art =
+  '<svg class="art" width="216" height="180" viewBox="0 0 216 180" fill="none" stroke="#d1f87b">' +
+  Array.from(
+    { length: 22 },
+    (_, i) =>
+      '<path d="M5 ' +
+      (20 + i * 7) +
+      ' Q74 ' +
+      (-40 + i * 6) +
+      ' 96 ' +
+      (30 + i * 5) +
+      ' T208 ' +
+      i * 9 +
+      '"/>',
+  ).join('') +
+  '</svg>';
+function toast(t) {
+  let n = $('#toast');
+  n.textContent = t;
+  n.className = 'on';
+  clearTimeout(notification);
+  notification = setTimeout(() => (n.className = ''), 2200);
+}
+const pages = {
+  map: ['map', 'Карта'],
+  tasks: ['tasks', 'Задания'],
+  room: ['room', 'Ключи'],
+  loot: ['loot', 'Лут'],
+  hide: ['hide', 'Сборки'],
+  replay: ['replay', 'Архив'],
+  gear: ['gear', 'Настройки'],
+};
+const titles = {
+  lock: 'Ключи',
+  cache: 'Тайники',
+  spawn: 'Спавны',
+  exit: 'Выходы',
+  goal: 'Задания',
+  route: 'Маршрут',
+  trail: 'Пройденный путь',
+};
+function header() {
+  if (mini) {
+    $('#bar').innerHTML =
+      '<span class="brand">' +
+      logo +
+      '</span><b class="grow clip">' +
+      esc(m?.name || 'Азимут') +
+      '</b>' +
+      ib('show', 'expand', 'Открыть план') +
+      ib('mini', 'close', 'Скрыть');
+    return;
+  }
+  let t = fix(),
+    out = t && !inMap(t.p),
+    online = members.filter((x) => x.online).length;
+  $('#bar').innerHTML =
+    '<div class="brand">' +
+    logo +
+    'АЗИМУТ</div><span class="pill">RUST 1.2</span><div class="sep"></div>' +
+    btn(
+      'page:gear',
+      '<i class="led ' +
+        (t && !out ? 'ok' : '') +
+        '"></i>' +
+        (replaying
+          ? 'Повтор рейда'
+          : out
+            ? 'Снимок вне карты'
+            : t
+              ? 'Снимок · ' + new Date(t.t).toLocaleTimeString('ru')
+              : hasFolder
+                ? 'Ожидание снимка'
+                : 'Выберите папку снимков'),
+      'status',
+    ) +
+    '<div class="grow"></div>' +
+    btn(
+      'squad',
+      icon('squad') + 'Отряд' + (members.length ? ' · ' + online + '/' + members.length : ''),
+      'outlined',
+    ) +
+    btn(
+      'mini',
+      icon('mini') + (miniOpen ? 'Скрыть миникарту' : 'Миникарта'),
+      miniOpen ? 'active' : 'primary',
+    ) +
+    ib('toggle', 'minus', 'Скрыть в трей') +
+    ib('quit', 'power', 'Выйти из Азимута');
+  $('#rail').innerHTML = Object.entries(pages)
+    .map(
+      ([id, [i, t]]) =>
+        (id === 'gear' ? '<div class="grow"></div>' : '') +
+        btn('page:' + id, icon(i, 21) + t, page === id ? 'active' : '', t),
+    )
+    .join('');
+}
+function popup(html = '', right = false) {
+  let f = $('#float');
+  f.className = right ? 'right' : '';
+  f.innerHTML = html;
+}
+function hud() {
+  if (!m) return;
+  canvas.classList.toggle('pick', picking);
+  let floor = floorImage ? floorNames[floorImage.key] : S.floor === 'auto' ? 'Автоэтаж' : 'Общий план';
+  let zooms =
+    '<div class="dock zoom">' +
+    ib('zoomIn', 'plus', 'Приблизить') +
+    (mini ? '' : '<span id="pct" class="mono"></span>') +
+    ib('zoomOut', 'minus', 'Отдалить') +
+    ib('follow', 'focus', 'К отряду') +
+    (mini ? '' : ib('fit', 'expand', 'Вся карта')) +
+    '</div>';
+  let f = fix();
+  $('#hud').innerHTML =
+    zooms +
+    (mini
+      ? '<div class="miniInfo glass mono">' +
+        (f ? f.p.map(Math.round).join(' / ') + ' · ' + floor : 'Жду снимок') +
+        '</div>'
+      : '<div class="dock location">' +
+        btn('maps', icon('map') + esc(m.name) + icon('down', 15), 'loc') +
+        (layers.length ? btn('floors', esc(floor) + icon('down', 13), 'floor') : '') +
+        '</div><div class="dock layers">' +
+        btn('layers', icon('layers') + 'Слои') +
+        '</div>' +
+        '<div class="dock legend">' +
+        Object.keys(titles)
+          .slice(0, 5)
+          .map((k) =>
+            btn(
+              'layer:' + k,
+              '<i style="--c:' + colors[k] + '"></i>' + titles[k],
+              S.layers.includes(k) ? '' : 'off',
+            ),
+          )
+          .join('') +
+        '</div>' +
+        (picking
+          ? '<div class="glass pickinfo">Укажите старт на карте · Esc отмена</div>'
+          : replaying
+            ? '<div class="dock pickinfo">' +
+              ib('play', replayTimer ? 'pause' : 'play', 'Воспроизведение') +
+              '<input id="frame" type="range" min="0" max="' +
+              (track.length - 1) +
+              '" value="' +
+              frame +
+              '">' +
+              ib('end', 'close', 'Завершить повтор') +
+              '</div>'
+            : selectedItem
+              ? '<div class="dock pickinfo">' +
+                esc(market.by[selectedItem]?.short) +
+                ib('next', 'right', 'Следующая точка') +
+                ib('clear', 'close', 'Снять выделение') +
+                '</div>'
+              : ''));
+  draw();
+}
+let lootIndex = 0;
+function buildMarkers() {
+  visible = [];
+  spots.forEach((s, i) => {
+    if (['spawn', 'cache', 'lock'].includes(s.kind))
+      visible.push({
+        id: 's' + i,
+        i,
+        type: s.kind,
+        name: s.name,
+        p: s.p,
+        text: s.key || 'Возможный спавн ЧВК',
+      });
+  });
+  for (let [i, s] of (plan.exits || []).entries())
+    visible.push({
+      id: 'e' + i,
+      name: s.name,
+      p: s.p,
+      text: s.extra || 'Возможный выход',
+      type: 'exit',
+    });
+  const pile = [];
+  for (let [i, q] of (plan.order || []).entries()) {
+    const pts = q.p ? [q.p] : q.points;
+    for (let p of pts) {
+      let o = pile.find((v) => Math.hypot(p[0] - v.p[0], p[1] - v.p[1]) < 1);
+      if (o) {
+        o.text += ' · ' + q.text;
+        continue;
+      }
+      pile.push({
+        id: 'g' + i,
+        name: q.name,
+        text: q.text,
+        p,
+        type: q.kind === 'exit' ? 'exit' : 'goal',
+        number: q.p && S.layers.includes('route') ? i + 1 : null,
+      });
+    }
+  }
+  visible.push(...pile);
+  if (market)
+    for (let id of new Set([selectedItem, ...S.stars])) {
+      if (!id) continue;
+      for (let [i, p] of (market.spots[id]?.[m.id] || []).entries())
+        visible.push({
+          id: id + i,
+          p,
+          name: market.by[id]?.name,
+          type: 'loot',
+          text: 'Возможная точка лута',
+        });
+    }
+}
+function redraw() {
+  buildMarkers();
+  hud();
+  header();
+  if (!mini) {
+    panel();
+    send('sync', {
+      payload: {
+        event: 'sync',
+        m,
+        spots: [],
+        layers,
+        S,
+        track: track.slice(-400),
+        members,
+        autoLayers,
+        visible,
+        plan: { order: plan.order },
+      },
+    });
+  }
+  draw();
+}
+function save() {
+  send('save', { profile: S });
+}
+function update() {
+  if (!m || mini) return;
+  popup();
+  save();
+  let f = fix();
+  send('plan', {
+    request: {
+      map: S.map,
+      active: S.active,
+      done: S.done,
+      checked: S.checked,
+      rooms: S.rooms,
+      visited: S.visited,
+      start: S.start,
+      origin: !replaying && inMap(f?.p) ? f.p : S.start,
+      exit: S.exit,
+      side: S.side,
+    },
+  });
+}
+function switchMap(id) {
+  if (!cat.maps.some((x) => x.id === id)) return;
+  if (id !== S.map) {
+    if (
+      (track.length || S.start) &&
+      !confirm('При смене карты сбросятся спавн и путь рейда. Продолжить?')
+    )
+      return;
+    stopReplay();
+    S.map = id;
+    S.floor = 'auto';
+    S.start = null;
+    S.exit = '';
+    S.visited = [];
+    track = [];
+    members = [];
+    plan = {};
+    chooseMap();
+  }
+  openPage('map');
+  update();
+}
+function inspect(o) {
+  let s = spots[o.i];
+  popup(
+    '<div class="between"><h3>' +
+      esc(o.name) +
+      '</h3>' +
+      ib('dismiss', 'close', 'Закрыть') +
+      '</div><div class="hint">' +
+      esc(o.text) +
+      '</div>' +
+      (s?.extra ? '<p class="spaced">' + esc(s.extra) + '</p>' : '') +
+      (s?.kind === 'lock'
+        ? btn(
+            'room:' + o.i,
+            icon('route') + (S.rooms.includes(m.id + '/' + o.i) ? 'Убрать из маршрута' : 'В маршрут'),
+            'primary wide spaced',
+          )
+        : '') +
+      (s?.kind === 'spawn' ? btn('spawn:' + o.i, 'Начать здесь', 'primary wide spaced') : '') +
+      (o.type === 'exit'
+        ? btn('setExit:' + encodeURIComponent(o.name), 'Выбрать выход', 'primary wide spaced')
+        : ''),
+  );
+}
+const roomTitle = (s) => (s.name === 'Запертое помещение' ? s.key : s.name);
+function roomRow(s, i, full = false) {
+  let added = S.rooms.includes(m.id + '/' + i);
+  return (
+    '<div class="row" data-a="inspect:' +
+    i +
+    '"><i class="tile">' +
+    icon('room') +
+    '</i><div class="grow"><b>' +
+    esc(roomTitle(s)) +
+    '</b><small>' +
+    esc(s.name === 'Запертое помещение' ? 'Запертое помещение' : s.key) +
+    '</small>' +
+    (full && s.extra ? '<small>' + esc(s.extra) + '</small>' : '') +
+    (full && plan.keys?.[s.key]
+      ? '<small class="accent">' + esc(plan.keys[s.key].join(' · ')) + '</small>'
+      : '') +
+    '</div>' +
+    ib(
+      'room:' + i,
+      added ? 'check' : 'plus',
+      added ? 'Удалить' : 'Добавить в маршрут',
+      added ? 'active' : 'soft',
+    ) +
+    '</div>'
+  );
+}
+function roomList() {
+  return spots
+    .map((s, i) => ({ ...s, i }))
+    .filter((s) => s.kind === 'lock')
+    .sort(
+      (a, b) =>
+        Number(b.key.includes('Мечен')) - Number(a.key.includes('Мечен')) ||
+        Number(!!b.extra) - Number(!!a.extra),
+    );
+}
+function panel() {
+  if (mini || !m) return;
+  let prev = $('#panel .scroll')?.scrollTop || 0;
+  let order = plan.order || [],
+    items = Object.values(plan.items || {}),
+    count = items.filter((s) => S.checked.includes(s.id)).length,
+    goals = cat.quests.filter((q) => S.active.includes(q.id));
+  let start = fix() || S.start,
+    body = '',
+    foot = '';
+  let title = tab === 'route' ? 'План рейда' : tab === 'pack' ? 'Сборы' : 'Цели рейда';
+  if (tab === 'route') {
+    if (!start)
+      body =
+        '<div class="hero">' +
+        art +
+        '<h3>Точка старта</h3><p>Сделайте снимок в игре или выберите спавн на карте.</p>' +
+        btn('start', icon('pin', 16) + 'Указать старт', 'primary') +
+        '</div>';
+    else
+      body =
+        '<div class="between"><div><h2>' +
+        Math.round(plan.length || 0) +
+        ' м</h2><small>По прямой · точек ' +
+        order.length +
+        '</small></div>' +
+        btn('start', icon('pin', 16) + 'Спавн', 'outlined') +
+        '</div>';
+    if (order.length)
+      body +=
+        cap(start ? 'Порядок остановок' : 'В маршруте') +
+        '<div class="list">' +
+        order
+          .map((q, i) => {
+            let ready = q.needs.length && q.needs.every((id) => S.checked.includes(id));
+            return (
+              '<div class="row" data-a="focus:' +
+              i +
+              '"><span class="num">' +
+              (q.kind === 'exit' ? icon('exit', 16) : i + 1) +
+              '</span><div class="grow"><b>' +
+              esc(q.name) +
+              '</b><small>' +
+              esc(q.text) +
+              '</small>' +
+              (q.p
+                ? '<small class="accent">' +
+                  (Math.round(q.leg) || i === 0 ? Math.round(q.leg) + ' м' : 'Здесь же') +
+                  '</small>'
+                : '') +
+              (q.needs.length
+                ? '<small class="' +
+                  (ready ? 'accent' : 'warn') +
+                  '">' +
+                  (ready
+                    ? 'Собрано'
+                    : 'Взять · ' + esc(q.needs.map((id) => plan.items[id].name).join(' + '))) +
+                  '</small>'
+                : '') +
+              '</div>' +
+              (q.kind === 'exit' ? '' : btn('complete:' + i, tick(false), 'square', 'Выполнено')) +
+              '</div>'
+            );
+          })
+          .join('') +
+        '</div>';
+    if (plan.free?.length)
+      body += btn(
+        'tab:goals',
+        'Без точной метки · ' + plan.free.length + icon('right', 14),
+        'soft wide spaced',
+      );
+    if (!order.some((s) => s.kind !== 'exit')) {
+      let list = roomList()
+        .filter((s) => !S.rooms.includes(m.id + '/' + s.i))
+        .slice(0, 3);
+      if (list.length)
+        body +=
+          cap('Комнаты на карте') +
+          '<div class="list">' +
+          list.map((s) => roomRow(s, s.i)).join('') +
+          '</div>';
+      body += btn('page:tasks', icon('plus', 16) + 'Добавить задание', 'outlined wide spaced');
+    }
+    foot =
+      (plan.exits?.length
+        ? '<select id="exit">' +
+          opt('', 'Выход · авто', !S.exit) +
+          plan.exits.map((s) => opt(s.name, s.name, s.name === S.exit)).join('') +
+          '</select>'
+        : '<div class="hint">' +
+          (S.side === 'none'
+            ? 'Выходы отключены'
+            : !S.start
+              ? 'Выходы появятся после выбора спавна'
+              : 'Нет подходящих выходов') +
+          '</div>') +
+      btn(
+        'tab:pack',
+        icon('bag') +
+          'К сборам' +
+          (items.length ? ' · ' + count + '/' + items.length : '') +
+          icon('arrow', 16),
+        'wide ' + (items.length ? 'primary' : 'soft'),
+      );
+  } else if (tab === 'pack') {
+    body =
+      '<div class="between"><h3>Собрано ' +
+      count +
+      ' / ' +
+      items.length +
+      '</h3>' +
+      btn('rest', rest ? 'Показать всё' : 'Что осталось', rest ? 'active' : 'soft') +
+      '</div><div class="progress"><i style="width:' +
+      (100 * count) / (items.length || 1) +
+      '%"></i></div>';
+    const labels = {
+      gear: 'Надеть для устранений',
+      plant: 'Заложить',
+      marker: 'Установить маркер',
+      key: 'Ключи',
+      item: 'Взять с собой',
+    };
+    for (let [k, label] of Object.entries(labels)) {
+      let group = items.filter((s) => s.kind === k && (!rest || !S.checked.includes(s.id)));
+      if (!group.length) continue;
+      body +=
+        cap(label) +
+        '<div class="list">' +
+        group
+          .map((s) =>
+            checkRow(
+              s.id,
+              s.count + ' × ' + s.name,
+              (s.name.includes(' / ') ? 'На выбор · ' : '') + s.from.join(', '),
+            ),
+          )
+          .join('') +
+        '</div>';
+    }
+    if (!items.length)
+      body +=
+        '<p class="empty">Добавьте комнаты или задания. Здесь появятся известные требования для этой карты.</p>' +
+        btn('page:room', 'Выбрать ключи', 'outlined wide');
+    if (rest && count === items.length && count) body += '<p class="accent">Все позиции собраны</p>';
+    foot = btn('tab:route', 'К маршруту ' + icon('arrow'), 'primary wide');
+  } else {
+    body = btn('page:tasks', icon('tasks') + 'Журнал заданий', 'outlined wide');
+    if (!goals.length)
+      body += '<p class="empty">Выберите задание в журнале и включите отслеживание.</p>';
+    for (const q of goals)
+      body +=
+        cap(q.name) +
+        '<div class="list">' +
+        q.goals
+          .map((o) =>
+            checkRow(
+              o.id,
+              o.text,
+              o.maps
+                .map((id) => cat.maps.find((x) => x.id === id)?.name)
+                .filter(Boolean)
+                .join(' · '),
+              o.points[m.id],
+            ),
+          )
+          .join('') +
+        '</div>';
+    foot = btn('maps', 'Подобрать локацию', 'primary wide');
+  }
+  $('#panel').innerHTML =
+    '<div class="panelhead"><div class="between"><h2>' +
+    title +
+    '</h2>' +
+    ib('new', 'refresh', 'Новый рейд', 'soft') +
+    '</div>' +
+    tabs('tab', { route: 'Маршрут', pack: 'Сборы', goals: 'Цели' }, tab) +
+    '</div><div class="scroll">' +
+    body +
+    '</div><div class="foot">' +
+    foot +
+    '</div>';
+  $('#panel .scroll').scrollTop = prev;
+}
+function checkRow(id, name, text, pts) {
+  let done = S.checked.includes(id);
+  return (
+    '<div class="row ' +
+    (done ? 'taken' : '') +
+    '" data-a="check:' +
+    esc(id) +
+    '">' +
+    tick(done) +
+    '<div class="grow"><b>' +
+    esc(name) +
+    '</b><small>' +
+    esc(text) +
+    '</small></div>' +
+    (pts ? ib('locate:' + pts[0].join(','), 'focus', 'На карте') : '') +
+    '</div>'
+  );
+}
+function mapsMenu() {
+  let rank = plan.rank || [],
+    list = cat.maps
+      .slice()
+      .sort(
+        (a, b) =>
+          (rank.findIndex((x) => x[0] === a.id) + 1 || 99) -
+          (rank.findIndex((x) => x[0] === b.id) + 1 || 99),
+      );
+  popup(
+    '<h3>Выбор локации</h3>' +
+      list
+        .map((x) => {
+          let score = rank.find((r) => r[0] === x.id);
+          return btn(
+            'map:' + x.id,
+            icon('pin', 15) +
+              esc(x.name) +
+              (score ? '<span class="pill green">' + score[1][0] + ' зад.</span>' : '') +
+              (x.id === m.id ? icon('check', 14) : ''),
+            'wide ' + (x.id === m.id ? 'active' : ''),
+          );
+        })
+        .join(''),
+  );
+}
+function layerMenu() {
+  popup(
+    '<h3>Слои карты</h3>' +
+      Object.entries(titles)
+        .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) + v, 'wide'))
+        .join('') +
+      cap('Режим выходов') +
+      tabs('side', { pmc: 'ЧВК', scav: 'Дикий', none: 'Скрыть' }, S.side),
+    true,
+  );
+}
+function stopReplay() {
+  clearInterval(replayTimer);
+  replayTimer = null;
+  if (replaying) {
+    track = live;
+    replaying = false;
+  }
+}
+let live = [],
+  mark;
+function action(a) {
+  let pos = a.indexOf(':'),
+    k = pos < 0 ? a : a.slice(0, pos),
+    v = a.slice(pos + 1);
+  if (['quit', 'mini', 'show', 'toggle', 'folder', 'pass', 'archive', 'prices'].includes(k)) {
+    send(k);
+    return;
+  }
+  switch (k) {
+    case 'page':
+      openPage(v);
+      break;
+    case 'squad':
+      openPage('gear');
+      $('#peers').focus();
+      break;
+    case 'maps':
+      mapsMenu();
+      break;
+    case 'map':
+      switchMap(v);
+      break;
+    case 'layers':
+      layerMenu();
+      break;
+    case 'layer':
+      toggle(S.layers, v);
+      save();
+      redraw();
+      if ($('#float').innerHTML) layerMenu();
+      break;
+    case 'side':
+      S.side = v;
+      S.exit = '';
+      update();
+      break;
+    case 'floors':
+      popup(
+        [['auto', 'Автоэтаж'], ['base', 'Общий план'], ...layers.map((f) => [f[1], floorNames[f[1]]])]
+          .map(([key, t]) => btn('floor:' + key, t + (key === S.floor ? icon('check') : ''), 'wide'))
+          .join(''),
+      );
+      break;
+    case 'floor':
+      S.floor = v;
+      popup();
+      if (v === 'base') resetView();
+      applyFloor(true);
+      save();
+      redraw();
+      break;
+    case 'dismiss':
+      popup();
+      break;
+    case 'fit':
+      follow = false;
+      target = { x: 0.5, y: 0.5, z: 1 };
+      draw();
+      break;
+    case 'follow':
+      resetView();
+      break;
+    case 'zoomIn':
+      zoom(1.34);
+      break;
+    case 'zoomOut':
+      zoom(0.746);
+      break;
+    case 'start':
+      picking = !picking;
+      popup();
+      hud();
+      break;
+    case 'spawn':
+      S.start = spots[v].p;
+      S.exit = '';
+      update();
+      break;
+    case 'setExit':
+      S.exit = decodeURIComponent(v);
+      update();
+      break;
+    case 'tab':
+      tab = v;
+      panel();
+      $('#panel .scroll').scrollTop = 0;
+      break;
+    case 'rest':
+      rest = !rest;
+      panel();
+      break;
+    case 'focus': {
+      let o = plan.order[v];
+      focus(o.p || o.points[0]);
+      break;
+    }
+    case 'room': {
+      let id = m.id + '/' + v;
+      toggle(S.rooms, id);
+      S.visited = S.visited.filter((x) => x !== id);
+      update();
+      if (page !== 'map') renderPage();
+      break;
+    }
+    case 'inspect':
+      openPage('map');
+      focus(spots[v].p);
+      inspect(visible.find((x) => x.id === 's' + v));
+      break;
+    case 'complete': {
+      let o = plan.order[v];
+      toggle(o.kind === 'room' ? S.visited : S.checked, o.id);
+      update();
+      break;
+    }
+    case 'check':
+      toggle(S.checked, v);
+      update();
+      if (page === 'tasks') renderPage();
+      break;
+    case 'locate':
+      openPage('map');
+      focus(v.split(',').map(Number));
+      break;
+    case 'new':
+      if (
+        !(S.start || track.length) ||
+        confirm('Сбросить спавн, путь и посещённые комнаты? Задания сохранятся.')
+      ) {
+        stopReplay();
+        track = [];
+        S.start = null;
+        S.visited = [];
+        S.exit = '';
+        send('new');
+        resetView();
+        update();
+      }
+      break;
+    case 'clear':
+      selectedItem = '';
+      redraw();
+      break;
+    case 'next': {
+      let ps = market.spots[selectedItem]?.[m.id];
+      if (ps?.length) focus(ps[++lootIndex % ps.length]);
+      break;
+    }
+    case 'end':
+      stopReplay();
+      resetView();
+      update();
+      break;
+    case 'play':
+      if (replayTimer) {
+        clearInterval(replayTimer);
+        replayTimer = null;
+      } else {
+        if (frame >= track.length - 1) frame = 0;
+        replayTimer = setInterval(() => {
+          if (frame >= track.length - 1) {
+            clearInterval(replayTimer);
+            replayTimer = null;
+          } else frame++;
+          fitTeam();
+          hud();
+          header();
+        }, 1100);
+      }
+      hud();
+      break;
+    default:
+      pageAction(k, v);
+  }
+}
+document.addEventListener('click', (e) => {
+  let b = e.target.closest('[data-a]');
+  if (!e.target.closest('#float,.layers,.location')) popup();
+  if (b) action(b.dataset.a);
+});
+$('#bar').onpointerdown = (e) => {
+  if (!e.target.closest('button')) send('drag');
+};
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    popup();
+    picking = false;
+    hud();
+    if (page !== 'map') openPage('map');
+    else if (replaying) action('end');
+    else if (selectedItem) action('clear');
+  }
+  if (e.ctrlKey && e.key === 'f' && !mini) {
+    e.preventDefault();
+    openPage('loot');
+    $('#query')?.focus();
+  }
+});
+function receive(msg) {
+  switch (msg.event) {
+    case 'import': {
+      const known = new Set(cat.quests.map((q) => q.id)),
+        goals = new Set(cat.quests.flatMap((q) => q.goals.map((o) => o.id)));
+      S.done = [...new Set([...S.done, ...msg.done.filter((id) => known.has(id))])];
+      S.active = [...new Set([...S.active, ...msg.active.filter((id) => known.has(id))])].filter(
+        (id) => !S.done.includes(id),
+      );
+      S.checked = [...new Set([...S.checked, ...msg.checked.filter((id) => goals.has(id))])];
+      update();
+      toast('Журнал объединён · в плане ' + S.active.length + ' · выполнено ' + S.done.length);
+      break;
+    }
+    case 'init':
+      cat = msg.catalog;
+      S = {
+        map: 'customs',
+        floor: 'auto',
+        side: 'pmc',
+        layers: ['lock', 'cache', 'goal', 'exit', 'route', 'trail'],
+        rooms: [],
+        visited: [],
+        active: [],
+        done: [],
+        checked: [],
+        stars: [],
+        projects: [],
+        choices: {},
+        have: {},
+        start: null,
+        exit: '',
+        ...msg.profile,
+      };
+      chooseMap();
+      header();
+      update();
+      if (S.stars.length) send('economy');
+      break;
+    case 'sync': {
+      let same = m?.id === msg.m.id,
+        level = S.floor,
+        last = fix()?.t;
+      ({ m, layers, S, track, members, autoLayers, visible, plan } = msg);
+      if (!same) {
+        cat = { maps: [m], floors: layers, spots: { [m.id]: [] } };
+        let az = autoLayers;
+        chooseMap();
+        autoLayers = az;
+      }
+      if (!same || level !== S.floor || (S.floor === 'auto' && last !== fix()?.t)) applyFloor();
+      if (last !== fix()?.t) follow = true;
+      fitTeam();
+      header();
+      hud();
+      break;
+    }
+    case 'plan':
+      if (msg.map === m.id) {
+        plan = msg.plan;
+        redraw();
+      }
+      break;
+    case 'track': {
+      hasFolder = msg.found;
+      live = msg.track;
+      if (replaying) break;
+      track = live;
+      autoLayers = msg.layers;
+      let p = fix()?.p;
+      if (inMap(p) && !S.start) {
+        let starts = spots
+          .filter((s) => s.kind === 'spawn')
+          .map((s) => [s, Math.hypot(p[0] - s.p[0], p[1] - s.p[1])])
+          .sort((a, b) => a[1] - b[1]);
+        if (starts[0]?.[1] <= 50) S.start = starts[0][0].p;
+      }
+      if (S.floor === 'auto') applyFloor();
+      if (p) {
+        follow = true;
+        fitTeam();
+      }
+      header();
+      update();
+      break;
+    }
+    case 'peers':
+      members = msg.members;
+      follow = true;
+      fitTeam();
+      redraw();
+      if (page === 'gear') renderPeers();
+      break;
+    case 'windows':
+      W = msg;
+      if (page === 'gear') renderPage();
+      break;
+    case 'mini':
+      miniOpen = msg.visible;
+      header();
+      break;
+    case 'economy':
+      market = msg.data;
+      market.by = Object.fromEntries(market.items.map((x) => [x.id, x]));
+      quotes = msg.quotes;
+      redraw();
+      if (['loot', 'hide'].includes(page)) renderPage();
+      break;
+    case 'prices':
+      Object.assign(quotes, msg.values);
+      if (['loot', 'hide'].includes(page)) renderPage();
+      break;
+    case 'history':
+      historyShots = msg.shots;
+      if (page === 'replay') renderPage();
+      break;
+    case 'toast':
+      toast(msg.text);
+      break;
+    case 'key':
+      action(['', '', '', 'page:tasks', 'follow', 'layer:route', 'layer:cache', 'page:loot'][msg.id]);
+      break;
+  }
+}
+if (mini) document.body.classList.add('mini');
+window.chrome.webview.addEventListener('message', (e) => receive(e.data));
+window.addEventListener('DOMContentLoaded', () => send('ready'));
