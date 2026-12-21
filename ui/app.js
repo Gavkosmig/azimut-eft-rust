@@ -1,5 +1,6 @@
 'use strict';
 let page = 'map',
+  updates = { state: 'idle', current: '1.2.2', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -88,7 +89,16 @@ function header() {
   $('#bar').innerHTML =
     '<div class="brand">' +
     logo +
-    'АЗИМУТ</div><span class="pill">RUST 1.2.1</span><div class="sep"></div>' +
+    'АЗИМУТ</div>' +
+    (updates.state === 'ready'
+      ? btn(
+          'updates',
+          icon('refresh', 15) + esc(updates.message),
+          'active update-badge',
+          'Обновление готово',
+        )
+      : '<span class="pill">RUST ' + esc(updates.current) + '</span>') +
+    '<div class="sep"></div>' +
     btn(
       'page:gear',
       '<i class="led ' +
@@ -906,6 +916,14 @@ document.addEventListener('keydown', (e) => {
 });
 function receive(msg) {
   switch (msg.event) {
+    case 'update': {
+      const ready = msg.state === 'ready' && updates.state !== 'ready';
+      updates = msg;
+      if (m) header();
+      if ($('#updates')) $('#updates').innerHTML = updateCard();
+      if (ready) toast('Готово обновление ' + msg.message + ' · Настройки');
+      break;
+    }
     case 'import': {
       const known = new Set(cat.quests.map((q) => q.id)),
         goals = new Set(cat.quests.flatMap((q) => q.goals.map((o) => o.id)));

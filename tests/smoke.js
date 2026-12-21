@@ -110,6 +110,28 @@ if (location.search === '?mode=0') {
     action('projectTab:buy');
     check(!!$('[data-have]'), 'shopping');
     openPage('gear');
+    check(
+      updates.auto && updates.portable && !!$('#updates [data-a="checkUpdate"]'),
+      'automatic update defaults',
+    );
+    $('[data-a="autoUpdate"]').click();
+    for (let i = 0; i < 30 && updates.auto; i++) await sleep(50);
+    check(
+      !updates.auto && $('[data-a="autoUpdate"]').ariaChecked === 'false',
+      'disable automatic update',
+    );
+    const savedUpdate = updates;
+    receive({ ...updates, state: 'downloading', message: '1.3.0' });
+    check(!$('#updates [data-a="installUpdate"]') && !!$('.downloading'), 'no premature installation');
+    receive({ ...updates, state: 'ready' });
+    check(!!$('.update-badge') && !!$('#updates [data-a="installUpdate"]'), 'ready to restart');
+    receive({ ...updates, state: 'error', message: 'Нет связи' });
+    check(!$('.update-badge') && !!$('#updates [data-a="checkUpdate"]'), 'retry after update error');
+    receive(savedUpdate);
+    $('[data-a="autoUpdate"]').click();
+    for (let i = 0; i < 30 && !updates.auto; i++) await sleep(50);
+    check(updates.auto, 'enable automatic update');
+    $('#toast').className = '';
     check(S.playerHalo && $('[data-a="playerHalo"]').ariaChecked === 'true', 'halo enabled by default');
     $('[data-a="playerHalo"]').click();
     check(!S.playerHalo && $('[data-a="playerHalo"]').ariaChecked === 'false', 'halo disabled');

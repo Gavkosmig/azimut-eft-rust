@@ -1,6 +1,7 @@
 use crate::{
     engine::{self, Catalog, Request},
     feed::{self, Feed, Squad},
+    update::Updater,
 };
 use serde_json::{json, Value};
 use std::{
@@ -375,7 +376,9 @@ unsafe fn start() -> Result<()> {
     CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     let root = env::current_exe()?.parent().unwrap().to_path_buf();
     if !root.join("ui/index.html").is_file() {
-        return Err("Рядом с приложением нужны папки ui и assets. Распакуйте архив целиком.".into());
+        return Err(
+            "Рядом с приложением нужны папки ui и assets. Распакуйте архив целиком.".into(),
+        );
     }
     let qa = env::args().any(|a| a == "--smoke");
     let data = if qa {
@@ -389,6 +392,8 @@ unsafe fn start() -> Result<()> {
     let profile = data.join("profile.json");
     let mut saved = read_json(&profile);
     let mut settings = read_json(&data.join("windows.json"));
+    let mut updater = Updater::new(&root, &data, settings["autoUpdate"] != false);
+    let mut board_ready = false;
     let dir = settings["folder"]
         .as_str()
         .map(PathBuf::from)
@@ -466,7 +471,7 @@ unsafe fn start() -> Result<()> {
     for (dst, src) in tray
         .szTip
         .iter_mut()
-        .zip("Азимут Rust · 1.2.1".encode_utf16())
+        .zip(concat!("Азимут Rust · ", env!("CARGO_PKG_VERSION")).encode_utf16())
     {
         *dst = src
     }
@@ -503,6 +508,9 @@ unsafe fn start() -> Result<()> {
         DispatchMessageW(&msg);
         if msg.message == WM_TIMER && msg.hwnd == main {
             tick = tick.wrapping_add(1);
+            if board_ready && !qa && updater.poll() {
+                post(&board, &updater.status());
+            }
             if qa && tick > 190 {
                 PostQuitMessage(1)
             }
@@ -596,10 +604,12 @@ unsafe fn start() -> Result<()> {
                     }
                 }
                 "ready" if index == 0 => {
+                    board_ready = true;
                     post(
                         &board,
                         &json!({"event":"init","catalog":catalog,"profile":saved}),
                     );
+                    post(&board, &updater.status());
                     if let Some(e) = squad_err.take() {
                         toast(&board, &e)
                     }
@@ -778,7 +788,46 @@ unsafe fn start() -> Result<()> {
                         show(main)
                     }
                 }
-                "quit" => PostQuitMessage(0),
+                "autoUpdate" if index == 0 => {
+                    if let Some(enabled) = m["enabled"].as_bool() {
+                        settings["autoUpdate"] = json!(enabled);
+                        if store(&data.join("windows.json"), &settings).is_ok() {
+                            updater.auto = enabled;
+                            if enabled && !qa {
+                                updater.check();
+                            }
+                        } else {
+                            settings["autoUpdate"] = json!(updater.auto);
+                            toast(&board, "Не удалось сохранить настройку обновления");
+                        }
+                        post(&board, &updater.status());
+                    }
+                }
+                "checkUpdate" if index == 0 && !qa => {
+                    updater.check();
+                    post(&board, &updater.status());
+                }
+                "installUpdate" if index == 0 && !qa => match updater.install(true) {
+                    Ok(()) => {
+                        PostQuitMessage(0);
+                        break;
+                    }
+                    Err(err) => toast(&board, err),
+                },
+                "quit" => {
+                    if !qa {
+                        if let Err(err) = updater.on_exit() {
+                            MessageBoxW(
+                                Some(main),
+                                &HSTRING::from(err),
+                                w!("Азимут Rust"),
+                                MB_ICONWARNING,
+                            );
+                        }
+                    }
+                    PostQuitMessage(0);
+                    break;
+                }
                 _ => (),
             }
             if matches!(cmd, "squad" | "folder" | "config" | "keys" | "pass") {

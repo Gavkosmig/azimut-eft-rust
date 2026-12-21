@@ -527,6 +527,44 @@ function historyPage() {
   );
 }
 
+function updateCard() {
+  const { current, auto, state, message, portable } = updates;
+  const busy = state === 'checking' || state === 'downloading';
+  const status = {
+    idle: auto ? 'Ожидание проверки' : 'Автообновление выключено',
+    checking: 'Проверяю выпуски на GitHub…',
+    downloading: 'Скачиваю и проверяю версию ' + message + '…',
+    current: 'Установлена последняя версия',
+    ready: 'Версия ' + message + ' готова к установке',
+    error: message,
+  }[state];
+  return (
+    '<div class="between"><h3>Обновления</h3><span class="pill">' +
+    (portable ? 'Portable' : 'Windows') +
+    ' · ' +
+    esc(current) +
+    '</span></div>' +
+    '<button class="pref wide" data-a="autoUpdate" role="switch" aria-checked="' +
+    auto +
+    '">Автообновление' +
+    tick(auto) +
+    '</button>' +
+    '<small>' +
+    (auto
+      ? 'Проверка при запуске и каждые 6 часов. Установка при выходе, в том числе из трея. Сворачивание не прерывает рейд.'
+      : 'Проверка и загрузка по кнопке. Установка только с вашего подтверждения.') +
+    '</small><p role="status" class="update-status ' +
+    state +
+    '">' +
+    esc(status) +
+    '</p>' +
+    (busy
+      ? ''
+      : state === 'ready'
+        ? btn('installUpdate', icon('refresh', 16) + 'Обновить и перезапустить', 'primary')
+        : btn('checkUpdate', icon('refresh', 16) + 'Проверить обновления', 'outlined'))
+  );
+}
 function preferences() {
   let cfg = W.config || {},
     keys = [
@@ -579,7 +617,10 @@ function preferences() {
     '</div><small class="spaced">Распознаются PNG с координатами в имени. Снимки перемещаются в подпапку «Корзина Азимута».</small></div><div class="card"><h3>Перенос прогресса</h3><p>Добавить задания и отметки из установленного Азимута 1.2.0.</p>' +
     btn('import', 'Импортировать журнал', 'outlined') +
     '</div></div>' +
-    '<div><div class="card"><h3>Отряд</h3><p>IPv4 напарников через запятую. Обмен по UDP 42951 без шифрования. Используйте доверенную сеть или VPN.</p><input type="text" id="peers" placeholder="192.168.1.12, 192.168.1.18" value="' +
+    '<div><div class="card" id="updates">' +
+    updateCard() +
+    '</div>' +
+    '<div class="card"><h3>Отряд</h3><p>IPv4 напарников через запятую. Обмен по UDP 42951 без шифрования. Используйте доверенную сеть или VPN.</p><input type="text" id="peers" placeholder="192.168.1.12, 192.168.1.18" value="' +
     esc(cfg.peers) +
     '">' +
     btn('savePeers', 'Применить', 'outlined spaced') +
@@ -623,6 +664,27 @@ function renderPeers() {
 function pageAction(k, v) {
   let [a, b] = v.split(',');
   switch (k) {
+    case 'updates':
+      openPage('gear');
+      $('#updates').scrollIntoView({ block: 'nearest' });
+      return;
+    case 'autoUpdate':
+      send('autoUpdate', { enabled: !updates.auto });
+      return;
+    case 'checkUpdate':
+      send('checkUpdate');
+      return;
+    case 'installUpdate':
+      if (
+        updates.state === 'ready' &&
+        confirm(
+          'Установить версию ' +
+            updates.message +
+            ' и перезапустить Азимут? Текущий путь рейда сбросится.',
+        )
+      )
+        send('installUpdate');
+      return;
     case 'import':
       if (
         confirm(
