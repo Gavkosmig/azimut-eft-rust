@@ -88,7 +88,7 @@ function header() {
   $('#bar').innerHTML =
     '<div class="brand">' +
     logo +
-    'АЗИМУТ</div><span class="pill">RUST 1.2</span><div class="sep"></div>' +
+    'АЗИМУТ</div><span class="pill">RUST 1.2.1</span><div class="sep"></div>' +
     btn(
       'page:gear',
       '<i class="led ' +
@@ -180,13 +180,15 @@ function hud() {
               '">' +
               ib('end', 'close', 'Завершить повтор') +
               '</div>'
-            : selectedItem
-              ? '<div class="dock pickinfo">' +
-                esc(market.by[selectedItem]?.short) +
-                ib('next', 'right', 'Следующая точка') +
-                ib('clear', 'close', 'Снять выделение') +
-                '</div>'
-              : ''));
+            : preview
+              ? previewControls()
+              : selectedItem
+                ? '<div class="dock pickinfo">' +
+                  esc(market.by[selectedItem]?.short) +
+                  ib('next', 'right', 'Следующая точка') +
+                  ib('clear', 'close', 'Снять выделение') +
+                  '</div>'
+                : ''));
   draw();
 }
 let lootIndex = 0;
@@ -291,14 +293,15 @@ function update() {
   });
 }
 function switchMap(id) {
-  if (!cat.maps.some((x) => x.id === id)) return;
+  if (!cat.maps.some((x) => x.id === id)) return false;
   if (id !== S.map) {
     if (
       (track.length || S.start) &&
       !confirm('При смене карты сбросятся спавн и путь рейда. Продолжить?')
     )
-      return;
+      return false;
     stopReplay();
+    preview = null;
     S.map = id;
     S.floor = 'auto';
     S.start = null;
@@ -311,6 +314,7 @@ function switchMap(id) {
   }
   openPage('map');
   update();
+  return true;
 }
 function inspect(o) {
   let s = spots[o.i];
@@ -536,7 +540,7 @@ function panel() {
                 .map((id) => cat.maps.find((x) => x.id === id)?.name)
                 .filter(Boolean)
                 .join(' · '),
-              o.points[m.id],
+              goalLink(q, o),
             ),
           )
           .join('') +
@@ -557,7 +561,7 @@ function panel() {
     '</div>';
   $('#panel .scroll').scrollTop = prev;
 }
-function checkRow(id, name, text, pts) {
+function checkRow(id, name, text, link) {
   let done = S.checked.includes(id);
   return (
     '<div class="row ' +
@@ -571,7 +575,7 @@ function checkRow(id, name, text, pts) {
     '</b><small>' +
     esc(text) +
     '</small></div>' +
-    (pts ? ib('locate:' + pts[0].join(','), 'focus', 'На карте') : '') +
+    (link ? ib(link, 'focus', 'Показать на карте') : '') +
     '</div>'
   );
 }
@@ -621,7 +625,70 @@ function stopReplay() {
   }
 }
 let live = [],
-  mark;
+  preview = null;
+function showGoal(id, loc, goalId) {
+  const quest = cat.quests.find((q) => q.id === id);
+  if (!quest) return;
+  const points = [];
+  for (const goal of quest.goals) {
+    if (goalId && goal.id !== goalId) continue;
+    for (const p of goal.points[loc] || []) {
+      let point = points.find((pt) => pt.p[0] === p[0] && pt.p[1] === p[1]);
+      if (!point) {
+        point = { p, goals: [] };
+        points.push(point);
+      }
+      point.goals.push(goal);
+    }
+  }
+  if (!points.length) return;
+  const query = page === 'tasks' ? term : '';
+  if (!switchMap(loc)) return;
+  if (replaying) {
+    stopReplay();
+    header();
+    update();
+  }
+  selectedItem = '';
+  const next = points.findIndex((pt) => pt.goals.some((o) => !S.checked.includes(o.id)));
+  preview = { quest, points, index: Math.max(0, next), query };
+  stepGoal(0);
+}
+function stepGoal(delta) {
+  const n = preview.points.length;
+  preview.index = (preview.index + n + delta) % n;
+  focus(preview.points[preview.index].p, 3.5);
+  hud();
+}
+function previewControls() {
+  const { quest, points, index } = preview;
+  const text = points[index].goals.map((o) => o.text).join(' · ');
+  return (
+    '<div class="dock pickinfo quest-preview">' +
+    ib('backToQuest', 'tasks', 'Вернуться к заданию') +
+    btn(
+      'stepGoal:0',
+      '<span class="clip accent">' +
+        esc(quest.name) +
+        '</span><span class="clip">' +
+        esc(text) +
+        '</span>',
+      'quest-caption',
+      text,
+    ) +
+    (points.length > 1
+      ? ib('stepGoal:-1', 'right', 'Предыдущая точка', 'prev') +
+        '<span class="mono">' +
+        (index + 1) +
+        ' / ' +
+        points.length +
+        '</span>' +
+        ib('stepGoal:1', 'right', 'Следующая точка')
+      : '') +
+    ib('clear', 'close', 'Снять выделение') +
+    '</div>'
+  );
+}
 function action(a) {
   let pos = a.indexOf(':'),
     k = pos < 0 ? a : a.slice(0, pos),
@@ -682,7 +749,9 @@ function action(a) {
       draw();
       break;
     case 'follow':
+      preview = null;
       resetView();
+      hud();
       break;
     case 'zoomIn':
       zoom(1.34);
@@ -742,16 +811,30 @@ function action(a) {
       update();
       if (page === 'tasks') renderPage();
       break;
-    case 'locate':
-      openPage('map');
-      focus(v.split(',').map(Number));
+    case 'showGoal':
+      showGoal(...v.split(','));
       break;
+    case 'stepGoal':
+      stepGoal(+v);
+      break;
+    case 'backToQuest': {
+      const { quest, query } = preview;
+      openPage('tasks');
+      term = query;
+      selected = quest.id;
+      if (mode === 'done' && !S.done.includes(selected)) mode = 'all';
+      if (trader !== quest.trader) trader = '';
+      renderPage();
+      $('#left .active')?.scrollIntoView({ block: 'nearest' });
+      break;
+    }
     case 'new':
       if (
         !(S.start || track.length) ||
         confirm('Сбросить спавн, путь и посещённые комнаты? Задания сохранятся.')
       ) {
         stopReplay();
+        preview = null;
         track = [];
         S.start = null;
         S.visited = [];
@@ -762,6 +845,7 @@ function action(a) {
       }
       break;
     case 'clear':
+      preview = null;
       selectedItem = '';
       redraw();
       break;
@@ -812,7 +896,7 @@ document.addEventListener('keydown', (e) => {
     hud();
     if (page !== 'map') openPage('map');
     else if (replaying) action('end');
-    else if (selectedItem) action('clear');
+    else if (preview || selectedItem) action('clear');
   }
   if (e.ctrlKey && e.key === 'f' && !mini) {
     e.preventDefault();
@@ -840,6 +924,7 @@ function receive(msg) {
         map: 'customs',
         floor: 'auto',
         side: 'pmc',
+        playerHalo: true,
         layers: ['lock', 'cache', 'goal', 'exit', 'route', 'trail'],
         rooms: [],
         visited: [],
@@ -898,7 +983,7 @@ function receive(msg) {
         if (starts[0]?.[1] <= 50) S.start = starts[0][0].p;
       }
       if (S.floor === 'auto') applyFloor();
-      if (p) {
+      if (p && !preview) {
         follow = true;
         fitTeam();
       }
@@ -908,8 +993,10 @@ function receive(msg) {
     }
     case 'peers':
       members = msg.members;
-      follow = true;
-      fitTeam();
+      if (!preview) {
+        follow = true;
+        fitTeam();
+      }
       redraw();
       if (page === 'gear') renderPeers();
       break;

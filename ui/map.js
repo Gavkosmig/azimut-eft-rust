@@ -300,7 +300,7 @@ function marker(o, a) {
   }
   g.restore();
 }
-function player(f, name, col, a) {
+function player(f, name, col, a, halo = true) {
   if (!f || !inMap(f.p)) return;
   let [x, y] = screen(f.p, a);
   g.save();
@@ -317,7 +317,7 @@ function player(f, name, col, a) {
     g.arc(0, 0, 85, -2.16, -0.98);
     g.fill();
   }
-  circle(0, 0, 18, col + '90', col + '27');
+  if (halo) circle(0, 0, 18, col + '90', col + '27');
   circle(0, 0, 11, '#101411', col, 2);
   if (f.h != null) {
     g.beginPath();
@@ -383,13 +383,7 @@ function paint() {
       let f = floorImage;
       g.globalAlpha = 1;
       g.filter = 'none';
-      g.drawImage(
-        f.image,
-        x + (w * f.x) / f.w,
-        y + (h * f.y) / f.h,
-        (w * f.iw) / f.w,
-        (h * f.ih) / f.h,
-      );
+      g.drawImage(f.image, x + (w * f.x) / f.w, y + (h * f.y) / f.h, (w * f.iw) / f.w, (h * f.ih) / f.h);
     }
     g.restore();
   }
@@ -442,11 +436,24 @@ function paint() {
     if (!mini) label(x, y - 20, 'Старт', colors.exit);
   }
   for (let peer of members) player(peer.fix, '#' + peer.id, '#8bd3ff', a);
-  player(fix(), 'Вы', colors.goal, a);
-  if (mark && Date.now() < mark.until) {
-    let [x, y] = screen(mark.p, a);
+  player(fix(), 'Вы', colors.goal, a, S.playerHalo);
+  if (preview) {
+    const { points, index, quest } = preview;
+    for (let [i, pt] of points.entries()) {
+      marker(
+        {
+          id: 'preview-' + i,
+          type: 'goal',
+          name: quest.name,
+          p: pt.p,
+          text: pt.goals.map((o) => o.text).join(' · '),
+        },
+        a,
+      );
+    }
+    const [x, y] = screen(points[index].p, a);
+    circle(x, y, 18, '#101510', 'transparent', 5);
     circle(x, y, 18, colors.goal, '#d1f87b22', 2);
-    circle(x, y, 5, '#111', colors.goal);
   }
   if (mini && S.shape === 'tactical') {
     circle(W / 2, H / 2, W * 0.25, '#d1f87b77', 'transparent', 1);
@@ -537,8 +544,7 @@ canvas.onpointermove = (e) => {
   if (o) {
     t.innerHTML = '<b>' + esc(o.name) + '</b><small>' + esc(o.text || '') + '</small>';
     t.style.left = Math.max(2, Math.min(canvas.clientWidth - t.offsetWidth - 5, e.offsetX + 12)) + 'px';
-    t.style.top =
-      Math.max(2, Math.min(canvas.clientHeight - t.offsetHeight - 8, e.offsetY + 14)) + 'px';
+    t.style.top = Math.max(2, Math.min(canvas.clientHeight - t.offsetHeight - 8, e.offsetY + 14)) + 'px';
   }
 };
 canvas.onpointerleave = () => {

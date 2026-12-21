@@ -21,6 +21,41 @@ if (location.search === '?mode=0') {
     header();
     await snap('board');
     openPage('tasks');
+    action('select:657315df034d76585f032e01');
+    $('.quest-actions [data-a^="showGoal:"]').click();
+    check(
+      page === 'map' &&
+        m.id === 'ground-zero' &&
+        preview?.points.length === 2 &&
+        !S.active.length &&
+        !S.checked.length,
+      'preview untracked quest',
+    );
+    $('[data-a="stepGoal:1"]').click();
+    const [u, v] = uv([101.04, 276.36]);
+    check(target.x === u && target.y === v && !follow, 'next quest point');
+    await sleep(900);
+    check(
+      hits.some((pt) => pt.id === 'preview-1'),
+      'visible quest point',
+    );
+    await snap('goal');
+    $('[data-a="backToQuest"]').click();
+    check(
+      page === 'tasks' && $('#detail h2').innerText.includes('Стрельба по баночкам'),
+      'return to quest',
+    );
+    $('#detail .row [data-a^="showGoal:"]').click();
+    check(preview?.points.length === 1 && !S.checked.length, 'individual objective without checking it');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    check(!preview && !$('.quest-preview'), 'dismiss quest preview');
+    openPage('tasks');
+    action('select:' + cat.quests.find((q) => !q.goals.some((o) => goalMaps(o).length)).id);
+    check(
+      !$('.quest-actions [data-a^="showGoal:"]') &&
+        $('#detail').innerText.includes('нет точных координат'),
+      'no coordinates',
+    );
     term = 'рыболовные снасти';
     renderPage();
     const id = '5a27b75b86f7742e97191958';
@@ -31,7 +66,16 @@ if (location.search === '?mode=0') {
     action('restore:' + id);
     check(S.active.includes(id), 'restore');
     await snap('journal');
-    switchMap('shoreline');
+    $('.quest-actions [data-a^="showGoal:"]').click();
+    check(
+      m.id === 'shoreline' && preview?.points.length === 1 && preview.points[0].goals.length === 3,
+      'shared quest point',
+    );
+    action('clear');
+    action('tab:goals');
+    $('#panel [data-a^="showGoal:"]').click();
+    check(preview?.points[0].goals.length === 1 && !S.checked.length, 'preview from raid goals');
+    action('clear');
     action('track:5c0d4c12d09282029f539173');
     S.start = [-330, 380];
     update();
@@ -66,6 +110,9 @@ if (location.search === '?mode=0') {
     action('projectTab:buy');
     check(!!$('[data-have]'), 'shopping');
     openPage('gear');
+    check(S.playerHalo && $('[data-a="playerHalo"]').ariaChecked === 'true', 'halo enabled by default');
+    $('[data-a="playerHalo"]').click();
+    check(!S.playerHalo && $('[data-a="playerHalo"]').ariaChecked === 'false', 'halo disabled');
     await snap('prefs');
     openPage('room');
     check(!!$('.row'), 'rooms');
@@ -80,7 +127,10 @@ if (location.search === '?mode=0') {
     post('fixture');
     await sleep(1800);
     check(fix()?.p[0] === 150 && fix()?.h > 1.5, 'screenshot and heading');
+    await snap('miniClean', true);
+    action('playerHalo');
     await snap('mini', true);
+    action('playerHalo');
     post('test', { checks, errors, complete: true });
   })()
     .catch((e) => check(false, e.stack))

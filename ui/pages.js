@@ -15,6 +15,7 @@ const money = (x) =>
 const quote = (x) => quotes[x.id] || [x.price, x.scan, x.avg];
 function openPage(id) {
   popup();
+  if (id !== 'map') preview = null;
   picking = false;
   keyCapture = -1;
   if (id !== page) {
@@ -84,6 +85,13 @@ const split = (left, detail) =>
   detail +
   '</div></div>';
 const mapName = (id) => cat.maps.find((m) => m.id === id)?.name;
+function goalMaps(o) {
+  return cat.maps.filter((loc) => o.points[loc.id]?.length).map((loc) => loc.id);
+}
+function goalLink(q, o, loc = o.points[m.id]?.length ? m.id : goalMaps(o)[0]) {
+  if (!loc) return '';
+  return 'showGoal:' + q.id + ',' + loc + ',' + (o?.id || '');
+}
 function journal() {
   const filtered = cat.quests.filter(
     (q) =>
@@ -105,7 +113,11 @@ function journal() {
     btn('near', icon('pin', 14) + m.name, near ? 'active' : 'outlined') +
     tabs(
       'mode',
-      { all: 'Каталог', active: 'В плане · ' + S.active.length, done: 'Выполнено · ' + S.done.length },
+      {
+        all: 'Каталог',
+        active: 'В плане · ' + S.active.length,
+        done: 'Выполнено · ' + S.done.length,
+      },
       mode,
     ) +
     '</div>';
@@ -119,7 +131,8 @@ function journal() {
       '</div>'
     );
   let st = status(q);
-  let first = q.goals.flatMap((o) => o.maps).find(mapName) || m.id;
+  const locations = [...new Set(q.goals.flatMap(goalMaps))];
+  let first = locations[0] || q.goals.flatMap((o) => o.maps).find(mapName) || m.id;
   let detail =
     '<div class="card cover" style="background-image:linear-gradient(90deg,#1d251dfc,#202920b3),url(https://maps.local/maps/' +
     first +
@@ -133,7 +146,19 @@ function journal() {
     Number(q.xp).toLocaleString('ru') +
     ' опыта</small></div>';
   detail +=
-    '<div class="actions">' +
+    '<div class="actions quest-actions">' +
+    locations
+      .map((loc) =>
+        btn(
+          goalLink(q, null, loc),
+          icon('pin', 16) +
+            'Показать на карте' +
+            (locations.length > 1 ? ' · ' + esc(mapName(loc)) : ''),
+          'active',
+          mapName(loc),
+        ),
+      )
+      .join('') +
     (st === 'done'
       ? btn('restore:' + q.id, icon('back') + 'Вернуть в план', 'primary')
       : btn(
@@ -141,13 +166,14 @@ function journal() {
           st === 'active' ? 'Снять отслеживание' : 'Отслеживать',
           st === 'active' ? 'outlined' : 'primary',
         ) + btn('finish:' + q.id, icon('check') + 'Завершить', 'outlined')) +
-    '</div>';
+    '</div>' +
+    (locations.length ? '' : '<small class="spaced">Для этого задания нет точных координат.</small>');
   detail +=
     cap('Цели задания') +
     '<div class="list">' +
     q.goals
       .map((o) => {
-        let points = Object.keys(o.points).filter(mapName);
+        let points = goalMaps(o);
         let done = S.checked.includes(o.id);
         let why = o.maps.map(mapName).filter(Boolean).join(' · ') || 'Без привязки к карте';
         return (
@@ -165,8 +191,9 @@ function journal() {
           points
             .map((loc) =>
               btn(
-                'goto:' + loc + ',' + o.points[loc][0].join(','),
-                icon('pin', 15) + mapName(loc),
+                goalLink(q, o, loc),
+                icon('focus', 15) +
+                  (points.length > 1 ? 'На карте · ' + esc(mapName(loc)) : 'Показать цель'),
                 'soft spaced',
               ),
             )
@@ -532,6 +559,11 @@ function preferences() {
     range('size', 'Размер', 260, 800, 380, ' px') +
     range('alpha', 'Видимость', 25, 100, 97, '%') +
     tabs('shape', { square: 'Квадрат', round: 'Круг', tactical: 'Сетка' }, S.shape || 'square') +
+    '<button class="pref wide" data-a="playerHalo" role="switch" aria-checked="' +
+    S.playerHalo +
+    '">Ореол моей метки' +
+    tick(S.playerHalo) +
+    '</button>' +
     '<div class="pref">Пропускать клики в игре' +
     btn('auto', tick(cfg.auto), 'square') +
     '</div><div class="pref">Пропускать всегда' +
@@ -589,7 +621,7 @@ function renderPeers() {
   if ($('#roster')) $('#roster').innerHTML = roster();
 }
 function pageAction(k, v) {
-  let [a, b, c] = v.split(',');
+  let [a, b] = v.split(',');
   switch (k) {
     case 'import':
       if (
@@ -628,15 +660,6 @@ function pageAction(k, v) {
       selected = v;
       update();
       break;
-    case 'goto':
-      switchMap(a);
-      if (m.id === a) {
-        mark = { p: [+b, +c], until: Date.now() + 15000 };
-        focus(mark.p);
-        setTimeout(draw, 15100);
-        toast('Точка цели · ' + m.name);
-      }
-      return;
     case 'starred':
       starred = !starred;
       break;
@@ -681,6 +704,11 @@ function pageAction(k, v) {
       header();
       return;
     }
+    case 'playerHalo':
+      S.playerHalo = !S.playerHalo;
+      save();
+      redraw();
+      break;
     case 'shape':
       S.shape = v;
       save();

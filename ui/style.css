@@ -470,6 +470,35 @@ main {
   font-size: 13px;
   white-space: nowrap;
 }
+.quest-actions {
+  flex-wrap: wrap;
+}
+.quest-preview {
+  width: min(540px, calc(100% - 150px));
+  bottom: 116px;
+  padding: 6px;
+}
+.quest-preview .prev svg {
+  transform: rotate(180deg);
+}
+.quest-caption {
+  display: block;
+  text-align: left;
+  flex: 1;
+  padding: 4px 6px;
+}
+.quest-caption span {
+  display: block;
+}
+.quest-caption span + span {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 12px;
+  font-weight: 400;
+  margin-top: 2px;
+}
 #panel,
 #screen {
   background: var(--bg);
@@ -749,6 +778,10 @@ main {
 }
 .pref button {
   font-size: 12px;
+}
+button.pref {
+  padding: 0 7px 0 0;
+  font-weight: inherit;
 }
 #toast {
   position: fixed;

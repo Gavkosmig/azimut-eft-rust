@@ -466,7 +466,7 @@ unsafe fn start() -> Result<()> {
     for (dst, src) in tray
         .szTip
         .iter_mut()
-        .zip("Азимут Rust · 1.2.0".encode_utf16())
+        .zip("Азимут Rust · 1.2.1".encode_utf16())
     {
         *dst = src
     }
