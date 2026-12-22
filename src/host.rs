@@ -1,4 +1,5 @@
 use crate::{
+    autoshot::{self, AutoShot},
     engine::{self, Catalog, Request},
     feed::{self, Feed, Squad},
     update::Updater,
@@ -254,8 +255,9 @@ unsafe fn documents() -> PathBuf {
         .unwrap_or_default()
 }
 unsafe fn in_game() -> bool {
+    let window = GetForegroundWindow();
     let mut pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    GetWindowThreadProcessId(window, Some(&mut pid));
     let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
         return false;
     };
@@ -264,6 +266,7 @@ unsafe fn in_game() -> bool {
     let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
     let _ = CloseHandle(h);
     ok.is_ok()
+        && window == GetForegroundWindow()
         && String::from_utf16_lossy(&buf[..len as usize])
             .to_lowercase()
             .ends_with("\\escapefromtarkov.exe")
@@ -326,7 +329,7 @@ fn toast(v: &ICoreWebView2, text: &str) {
 }
 unsafe fn bind(h: HWND, keys: &Value) -> Vec<String> {
     let mut list = vec![];
-    for (i, key) in ["F8", "F9", "F10", "F11", "", "", "", ""]
+    for (i, key) in ["F8", "F9", "F10", "F11", "", "", "", "", ""]
         .iter()
         .enumerate()
     {
@@ -392,6 +395,8 @@ unsafe fn start() -> Result<()> {
     let profile = data.join("profile.json");
     let mut saved = read_json(&profile);
     let mut settings = read_json(&data.join("windows.json"));
+    let mut shots = AutoShot::new(autoshot::Config::parse(&settings["shots"]).unwrap_or_default());
+    let shot_buttons: Vec<_> = autoshot::BUTTONS.iter().map(|p| p.0).collect();
     let mut updater = Updater::new(&root, &data, settings["autoUpdate"] != false);
     let mut board_ready = false;
     let dir = settings["folder"]
@@ -516,6 +521,13 @@ unsafe fn start() -> Result<()> {
             }
             let fresh = feed.poll(tick % 16 == 0);
             let folder = feed.dir.is_dir();
+            if board_ready && !qa && shots.tick(folder, fresh, &keys, || in_game()) {
+                let state = json!({"event":"shotState","state":shots.state,"shots":shots.config});
+                post(&board, &state);
+                if mini_ready {
+                    post(&overlay, &state);
+                }
+            }
             if fresh || folder != last_folder {
                 enqueue(0, json!({"cmd":"track"}));
                 last_folder = folder;
@@ -554,6 +566,7 @@ unsafe fn start() -> Result<()> {
                         show(main);
                         post(&board, &json!({"event":"key","id":3}))
                     }
+                    8 => cmd = "toggleShots",
                     _ => post(&board, &json!({"event":"key","id":m["id"]})),
                 }
             }
@@ -617,6 +630,10 @@ unsafe fn start() -> Result<()> {
                 }
                 "ready" => {
                     mini_ready = true;
+                    post(
+                        &overlay,
+                        &json!({"event":"shotState","state":shots.state,"shots":shots.config}),
+                    );
                     if current["event"] == "sync" {
                         post(&overlay, &current)
                     }
@@ -753,6 +770,37 @@ unsafe fn start() -> Result<()> {
                 "keys" => {
                     settings["keys"] = m["value"].clone();
                     keys = bind(main, &settings["keys"]);
+                    shots = AutoShot::new(shots.config.clone());
+                }
+                "shots" | "toggleShots" if index == 0 => {
+                    let config = if cmd == "toggleShots" {
+                        Some(autoshot::Config {
+                            enabled: !shots.config.enabled,
+                            ..shots.config.clone()
+                        })
+                    } else {
+                        autoshot::Config::parse(&m["value"])
+                    };
+                    if let Some(config) = config {
+                        if config.enabled && config.conflict(&keys) {
+                            toast(&board, "Эта кнопка занята горячей клавишей Азимута");
+                        } else {
+                            let mut next = settings.clone();
+                            next["shots"] = json!(config);
+                            if store(&data.join("windows.json"), &next).is_ok() {
+                                settings = next;
+                                shots = AutoShot::new(config);
+                            } else {
+                                toast(&board, "Не удалось сохранить настройки автоскрина");
+                            }
+                        }
+                    }
+                    if mini_ready {
+                        post(
+                            &overlay,
+                            &json!({"event":"shotState","state":shots.state,"shots":shots.config}),
+                        );
+                    }
                 }
                 "config" => {
                     for k in ["size", "alpha", "auto"] {
@@ -835,7 +883,15 @@ unsafe fn start() -> Result<()> {
             }
             if matches!(
                 cmd,
-                "ready" | "squad" | "folder" | "config" | "keys" | "pass" | "mini"
+                "ready"
+                    | "squad"
+                    | "folder"
+                    | "config"
+                    | "keys"
+                    | "pass"
+                    | "mini"
+                    | "shots"
+                    | "toggleShots"
             ) {
                 let next = settings["size"].as_i64().unwrap_or(380).clamp(260, 800) as i32;
                 if next != size {
@@ -859,7 +915,9 @@ unsafe fn start() -> Result<()> {
                 );
                 post(
                     &board,
-                    &json!({"event":"windows","config":settings,"dir":feed.dir,"keys":keys,"pass":pass}),
+                    &json!({"event":"windows","config":settings,"dir":feed.dir,"keys":keys,"pass":pass,
+                        "shots":shots.config,"shotState":shots.state,"shotButtons":shot_buttons,
+                        "shotIntervals":autoshot::INTERVALS}),
                 );
             }
         }

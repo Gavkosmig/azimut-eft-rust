@@ -565,6 +565,46 @@ function updateCard() {
         : btn('checkUpdate', icon('refresh', 16) + 'Проверить обновления', 'outlined'))
   );
 }
+function shotCard() {
+  const { enabled, key, seconds } = W.shots || { enabled: false, key: 'Mouse4', seconds: 15 };
+  const buttons = (W.shotButtons || [])
+    .map((name) => {
+      const taken = W.keys?.includes(name);
+      return (
+        '<option value="' +
+        esc(name) +
+        '"' +
+        (name === key ? ' selected' : '') +
+        (taken ? ' disabled' : '') +
+        '>' +
+        esc(name) +
+        (taken ? ' · занята' : '') +
+        '</option>'
+      );
+    })
+    .join('');
+  return (
+    '<div class="card" id="shots"><div class="between"><h3>Автоскрин</h3>' +
+    '<button data-a="toggleShots" role="switch" aria-checked="' +
+    enabled +
+    '" class="' +
+    (enabled ? 'active' : 'soft') +
+    '">' +
+    icon('camera', 16) +
+    (enabled ? 'Включён' : 'Выключен') +
+    '</button></div><p>Выберите ту же кнопку, что и для снимков в EFT. Азимут нажимает её только в активном окне игры.</p>' +
+    '<div class="shot-fields"><label>Кнопка в EFT<select id="shotKey">' +
+    buttons +
+    '</select></label>' +
+    '<label>Интервал<select id="shotSeconds">' +
+    (W.shotIntervals || []).map((n) => opt(n, n + ' с', n === seconds)).join('') +
+    '</select></label></div><small id="shotStatus" class="spaced ' +
+    (shotWarnings[W.shotState] ? 'warn' : '') +
+    '">' +
+    esc(shotStatus()) +
+    '</small></div>'
+  );
+}
 function preferences() {
   let cfg = W.config || {},
     keys = [
@@ -576,6 +616,7 @@ function preferences() {
       'Линия маршрута',
       'Тайники',
       'Поиск лута',
+      'Автоскрин вкл. / выкл.',
     ];
   const range = (k, t, from, to, n, suffix) =>
     '<label class="pref">' +
@@ -609,6 +650,7 @@ function preferences() {
     '</div>' +
     btn('mini', miniOpen ? 'Скрыть миникарту' : 'Показать миникарту', 'primary wide') +
     '</div>' +
+    shotCard() +
     '<div class="card"><h3>Снимки EFT</h3><p>' +
     esc(W.dir) +
     '</p><div class="actions">' +
@@ -664,6 +706,13 @@ function renderPeers() {
 function pageAction(k, v) {
   let [a, b] = v.split(',');
   switch (k) {
+    case 'shotSettings':
+      openPage('gear');
+      $('#shots').scrollIntoView({ block: 'start' });
+      return;
+    case 'toggleShots':
+      send('toggleShots');
+      return;
     case 'updates':
       openPage('gear');
       $('#updates').scrollIntoView({ block: 'nearest' });
@@ -812,11 +861,15 @@ document.addEventListener(
       return;
     }
     if (e.code.startsWith('Key') || e.code.startsWith('Digit')) vk = e.code.slice(-1);
-    let keys = Array.from({ length: 8 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
+    let keys = Array.from({ length: 9 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
     let text =
       vk === 'DELETE'
         ? ''
         : (e.ctrlKey ? 'Ctrl+' : '') + (e.altKey ? 'Alt+' : '') + (e.shiftKey ? 'Shift+' : '') + vk;
+    if (text && W.shots?.enabled && text === W.shots.key) {
+      toast('Кнопка уже используется для снимков EFT');
+      return;
+    }
     if (text && keys.some((s, i) => i !== keyCapture && s === text)) {
       toast('Уже назначено другому действию');
       return;
@@ -846,6 +899,15 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.id === 'shotKey' || el.id === 'shotSeconds') {
+    send('shots', {
+      value: {
+        enabled: W.shots.enabled,
+        key: $('#shotKey').value,
+        seconds: Number($('#shotSeconds').value),
+      },
+    });
+  }
   if (el.id === 'trader') {
     trader = el.value;
     renderPage();

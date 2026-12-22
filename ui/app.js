@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.2.2', auto: true },
+  updates = { state: 'idle', current: '1.2.3', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -71,6 +71,25 @@ const titles = {
   route: 'Маршрут',
   trail: 'Пройденный путь',
 };
+const shotWarnings = {
+  conflict: 'Кнопка занята в Азимуте. Выберите другую.',
+  folder: 'Укажите папку снимков EFT.',
+  missing:
+    'Нет снимков с координатами после трёх нажатий. Проверьте кнопку и папку. Сделайте снимок вручную для продолжения.',
+  blocked: 'Windows не приняла нажатие. Проверьте назначение кнопки и сделайте снимок вручную.',
+  duplicate: 'Автоскрин уже работает в другой копии Азимута.',
+};
+function shotStatus() {
+  if (!W.shots?.enabled) return 'Автоскрин выключен';
+  return (
+    shotWarnings[W.shotState] ||
+    (W.shotState === 'running'
+      ? 'Автоскрин работает'
+      : W.shotState === 'waiting'
+        ? 'Нажатие пропущено из-за зажатой клавиши'
+        : 'Жду активного окна EFT')
+  );
+}
 function header() {
   if (mini) {
     $('#bar').innerHTML =
@@ -79,6 +98,15 @@ function header() {
       '</span><b class="grow clip">' +
       esc(m?.name || 'Азимут') +
       '</b>' +
+      (W.shots?.enabled
+        ? '<span class="' +
+          (shotWarnings[W.shotState] ? 'warn' : 'accent') +
+          '" title="' +
+          esc(shotStatus()) +
+          '">' +
+          icon('camera', 16) +
+          '</span>'
+        : '') +
       ib('show', 'expand', 'Открыть план') +
       ib('mini', 'close', 'Скрыть');
     return;
@@ -100,20 +128,23 @@ function header() {
       : '<span class="pill">RUST ' + esc(updates.current) + '</span>') +
     '<div class="sep"></div>' +
     btn(
-      'page:gear',
+      'shotSettings',
       '<i class="led ' +
         (t && !out ? 'ok' : '') +
         '"></i>' +
-        (replaying
-          ? 'Повтор рейда'
-          : out
-            ? 'Снимок вне карты'
-            : t
-              ? 'Снимок · ' + new Date(t.t).toLocaleTimeString('ru')
-              : hasFolder
-                ? 'Ожидание снимка'
-                : 'Выберите папку снимков'),
+        (W.shots?.enabled && shotWarnings[W.shotState]
+          ? 'Автоскрин · Пауза'
+          : replaying
+            ? 'Повтор рейда'
+            : out
+              ? 'Снимок вне карты'
+              : t
+                ? 'Снимок · ' + new Date(t.t).toLocaleTimeString('ru')
+                : hasFolder
+                  ? 'Ожидание снимка'
+                  : 'Выберите папку снимков'),
       'status',
+      shotStatus(),
     ) +
     '<div class="grow"></div>' +
     btn(
@@ -1018,8 +1049,18 @@ function receive(msg) {
       redraw();
       if (page === 'gear') renderPeers();
       break;
+    case 'shotState':
+      W.shotState = msg.state;
+      if (mini) W.shots = msg.shots;
+      header();
+      if ($('#shotStatus')) {
+        $('#shotStatus').textContent = shotStatus();
+        $('#shotStatus').classList.toggle('warn', !!shotWarnings[W.shotState]);
+      }
+      break;
     case 'windows':
       W = msg;
+      header();
       if (page === 'gear') renderPage();
       break;
     case 'mini':

@@ -136,6 +136,39 @@ if (location.search === '?mode=0') {
     $('[data-a="playerHalo"]').click();
     check(!S.playerHalo && $('[data-a="playerHalo"]').ariaChecked === 'false', 'halo disabled');
     await snap('prefs');
+    action('shotSettings');
+    check(
+      !W.shots.enabled && $('#shotKey').value === 'Mouse4' && $('#shotSeconds').value === '15',
+      'auto screenshot defaults',
+    );
+    check(
+      $('#shotKey option[value="F9"]').disabled && !!$('[data-a="capture:8"]'),
+      'avoid shortcut conflicts',
+    );
+    const changeShot = async (control, value) => {
+      const before = W;
+      $(control).value = value;
+      $(control).dispatchEvent(new Event('change', { bubbles: true }));
+      for (let i = 0; i < 30 && W === before; i++) await sleep(50);
+    };
+    await changeShot('#shotKey', 'F6');
+    await changeShot('#shotSeconds', '5');
+    check(W.shots.key === 'F6' && W.shots.seconds === 5, 'set screenshot key and period');
+    $('[data-a="toggleShots"]').click();
+    for (let i = 0; i < 30 && !W.shots.enabled; i++) await sleep(50);
+    check(
+      W.shots.enabled && $('[data-a="toggleShots"]').ariaChecked === 'true',
+      'enable auto screenshots',
+    );
+    await snap('shots');
+    receive({ event: 'shotState', state: 'missing' });
+    check(
+      $('#shotStatus').innerText.includes('вручную') && $('#bar').innerText.includes('Пауза'),
+      'pause on missing screenshot',
+    );
+    $('[data-a="toggleShots"]').click();
+    for (let i = 0; i < 30 && W.shots.enabled; i++) await sleep(50);
+    check(!W.shots.enabled && W.shots.key === 'F6', 'disable without losing key');
     openPage('room');
     check(!!$('.row'), 'rooms');
     openPage('replay');

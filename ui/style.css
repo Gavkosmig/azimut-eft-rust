@@ -794,6 +794,17 @@ main {
 .pref input {
   max-width: 55%;
 }
+.shot-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  font-size: 13px;
+}
+.shot-fields select {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+}
 .pref button {
   font-size: 12px;
 }
