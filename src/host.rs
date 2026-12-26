@@ -498,6 +498,7 @@ unsafe fn start() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut next_fetch = 0;
     let mut visible = false;
+    let mut board_active = true;
     let mut last_folder = feed.dir.is_dir();
     let mut msg = MSG::default();
     let _ = Shell_NotifyIconW(NIM_ADD, &tray);
@@ -630,12 +631,21 @@ unsafe fn start() -> Result<()> {
                 }
                 "ready" => {
                     mini_ready = true;
+                    post(&overlay, &json!({"event":"mapAwake","active":visible}));
                     post(
                         &overlay,
                         &json!({"event":"shotState","state":shots.state,"shots":shots.config}),
                     );
                     if current["event"] == "sync" {
                         post(&overlay, &current)
+                    }
+                }
+                "orbit" if index == 1 => {
+                    if let (Some(yaw), Some(tilt)) = (m["yaw"].as_f64(), m["tilt"].as_f64()) {
+                        post(
+                            &board,
+                            &json!({"event":"orbit","yaw":yaw % 360.0,"tilt":tilt.clamp(12.,68.)}),
+                        );
                     }
                 }
                 "terrain" if index == 0 && m["map"] == map => {
@@ -930,9 +940,17 @@ unsafe fn start() -> Result<()> {
                 );
             }
         }
+        let awake = IsWindowVisible(main).as_bool() && !IsIconic(main).as_bool();
+        if board_ready && awake != board_active {
+            board_active = awake;
+            post(&board, &json!({"event":"mapAwake","active":awake}));
+        }
         let active = IsWindowVisible(mini).as_bool();
         if active != visible {
             visible = active;
+            if mini_ready {
+                post(&overlay, &json!({"event":"mapAwake","active":active}));
+            }
             post(&board, &json!({"event":"mini","visible":visible}));
         }
         if active {

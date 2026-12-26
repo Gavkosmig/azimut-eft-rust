@@ -28,28 +28,75 @@ if (location.search === '?mode=0') {
       await waitFor(() => typeof approaches !== 'undefined' && approaches?.length),
       'spawn flow field',
     );
+    const metrics = [];
+    const priorWarn = console.warn;
+    console.warn = (e) => {
+      check(false, String(e));
+      priorWarn(e);
+    };
+    check(!gl && !scene, '2D starts without WebGL');
     action('view3d');
     action('layer:heat');
-    await sleep(250);
-    check(S.view3d && geometry().pitch < 1 && !!relief && !!heatImage, 'buildings and heat layer');
-    const pin = [120, 80],
-      back = point(...screen(pin));
-    check(Math.hypot(pin[0] - back[0], pin[1] - back[1]) < 0.0001, '3D picking');
+    await waitFor(() => scene?.frames || sceneUnavailable);
+    check(
+      S.view3d && gl?.getContextAttributes().depth && scene?.count > 6 && !!heatImage,
+      'GPU geometry and heat',
+    );
+    if (!scene) {
+      post('test', { checks, errors, complete: true });
+      return;
+    }
+    const capture = canvas.setPointerCapture;
+    canvas.setPointerCapture = () => {};
+    function dragMap(button, x, y) {
+      canvas.onpointerdown({ button, offsetX: 360, offsetY: 310 });
+      canvas.onpointermove({ offsetX: x, offsetY: y });
+      canvas.onpointerup({ offsetX: x, offsetY: y });
+    }
+    const originalMesh = scene.buffer;
+    dragMap(2, 450, 280);
+    check(S.yaw > 35 && S.tilt > 55, 'right drag orbits');
+    const anchor = point(360, 310);
+    dragMap(0, 421, 345);
+    const moved = screen(anchor);
+    check(Math.hypot(moved[0] - 421, moved[1] - 345) < 0.01, 'perspective pan');
+    canvas.setPointerCapture = capture;
+    resetView();
+    action('north');
+    check(S.yaw === 0, 'north reset');
+    const pin = [120, 80];
+    for (const angle of [0, 57, 90, 183, 300]) {
+      S.yaw = angle;
+      const back = point(...screen(pin));
+      check(Math.hypot(pin[0] - back[0], pin[1] - back[1]) < 0.0001, '3D picking ' + angle);
+    }
+    S.yaw = 18;
+    redraw();
     await snap('terrain');
-    const edge = surface(800, 120);
-    edge.fillStyle = '#1a2632';
-    edge.fillRect(0, 55, 12, 24);
-    const model = buildings(edge.canvas).getContext('2d');
-    check(!model.getImageData(790, 0, 10, 120).data.some(Boolean), 'building clipped at map edge');
     action('layer:heat');
-    action('tilt:35');
+    action('tilt:60');
     popup();
-    target = { x: 0.4, y: 0.47, z: 2 };
+    S.yaw = 337;
+    target = { x: 0.4, y: 0.47, z: 2.4 };
+    await sleep(740);
     await snap('buildings');
-    check(Math.abs(geometry().pitch - Math.cos((35 * Math.PI) / 180)) < 0.001, 'change tilt');
+    check(Math.abs(geometry().pitch - 0.5) < 0.001, 'change tilt');
+    check(scene.buffer === originalMesh, 'rotation reuses mesh');
+    const before = scene.frames;
+    draw();
+    await sleep(320);
+    check(before === scene.frames, 'stationary scene cached');
+    const cursor = screen(pin);
+    zoom(1.35, ...cursor);
+    const after = screen(pin, geometry(target));
+    check(Math.hypot(after[0] - cursor[0], after[1] - cursor[1]) < 0.001, '3D cursor zoom');
+    receive({ event: 'mapAwake', active: false });
+    check(!scene && gl.canvas.hidden, 'suspend hidden 3D');
+    receive({ event: 'mapAwake', active: true });
+    action('north');
     resetView();
     action('view3d');
-    check(geometry().pitch === 1 && !S.layers.includes('heat'), 'return to 2D');
+    check(!scene && geometry().pitch === 1 && !S.layers.includes('heat'), 'return to 2D');
     action('clock');
     $('#minutes').value = 12;
     action('timer:start');
@@ -92,10 +139,34 @@ if (location.search === '?mode=0') {
     S.start = null;
     S.side = 'pmc';
     action('room:' + room);
+    action('view3d');
     for (const loc of cat.maps) {
       switchMap(loc.id);
-      check(await waitFor(() => Array.isArray(approaches) && base.naturalWidth), 'terrain ' + loc.id);
+      check(
+        await waitFor(
+          () =>
+            Array.isArray(approaches) && base.naturalWidth && scene?.base === base && scene?.frames > 0,
+        ),
+        'terrain ' + loc.id,
+      );
+      if (!scene) break;
+      check(scene.count > 6 && gl.getError() === gl.NO_ERROR, 'mesh ' + loc.id);
+      const bytes = scene.count * 16 + scene.textureBytes.reduce((a, b) => a + b, 0);
+      check(bytes < 16 * 1024 * 1024, 'outdoor geometry and textures within 16 MiB ' + loc.id);
+      metrics.push({
+        map: loc.id,
+        triangles: scene.count / 3,
+        bytes,
+      });
+      if (loc.id === 'streets-of-tarkov') {
+        S.yaw = 32;
+        cam = target = { x: 0.53, y: 0.47, z: 3.3 };
+        draw();
+        await snap('city');
+        S.yaw = 0;
+      }
     }
+    action('view3d');
     openPage('tasks');
     action('select:657315df034d76585f032e01');
     $('.quest-actions [data-a^="showGoal:"]').click();
@@ -183,6 +254,8 @@ if (location.search === '?mode=0') {
     post('fixture');
     await sleep(1850);
     check(floorImage?.key === 'Third_Floor', 'auto floor by height and mask');
+    check(scene?.floor === floorImage?.image && scene?.count > 6, 'cutaway floor');
+    await snap('cutaway');
     action('view3d');
     post('new');
     await sleep(420);
@@ -288,7 +361,7 @@ if (location.search === '?mode=0') {
     switchMap('woods');
     check(!raid.end && raid.left === null, 'map switch clears timer');
     window.confirm = ask;
-    post('test', { checks, errors, complete: true });
+    post('test', { checks, errors, metrics, complete: true });
   })()
     .catch((e) => check(false, e.stack))
     .finally(() => setTimeout(() => post('quit'), 500));

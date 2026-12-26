@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.3.0', auto: true },
+  updates = { state: 'idle', current: '1.4.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -188,6 +188,11 @@ function hud() {
   let f = fix();
   $('#hud').innerHTML =
     zooms +
+    (S.view3d && !mini && !picking && !preview && !selectedItem && !replaying
+      ? '<div class="dock orbit"><span>Зажмите ПКМ для вращения</span>' +
+        btn('north', '↑ Север', '', 'Вернуть камеру на север') +
+        '</div>'
+      : '') +
     clockBadge() +
     (!mini && S.layers.includes('heat')
       ? '<div class="glass heatKey">' +
@@ -208,7 +213,7 @@ function hud() {
           'view3d',
           '3D',
           S.view3d ? 'active' : '',
-          S.view3d ? 'Вернуться в 2D' : 'Объёмные здания на общем плане',
+          S.view3d ? 'Вернуться в 2D' : '3D-карта · вращение правой кнопкой мыши',
         ) +
         btn('layers', icon('layers') + 'Слои') +
         '</div>' +
@@ -794,16 +799,23 @@ function action(a) {
     case 'layers':
       layerMenu();
       break;
+    case 'north':
+      S.yaw = 0;
+      fitTeam();
+      save();
+      redraw();
+      break;
     case 'view3d':
       popup();
+      if (sceneUnavailable) return toast('Аппаратное 3D недоступно. Проверьте ускорение WebView2.');
       S.view3d = !S.view3d;
+      if (!S.view3d) releaseScene();
       fitTeam();
       save();
       redraw();
       break;
     case 'tilt':
       S.tilt = +v;
-      relief = null;
       fitTeam();
       save();
       redraw();
@@ -1042,6 +1054,7 @@ function receive(msg) {
         roads: true,
         view3d: false,
         tilt: 50,
+        yaw: 0,
         minutes: 40,
         layers: ['lock', 'cache', 'goal', 'exit', 'route', 'trail'],
         rooms: [],
@@ -1057,17 +1070,38 @@ function receive(msg) {
         exit: '',
         ...msg.profile,
       };
+      S.tilt = Math.min(68, Math.max(12, Number(S.tilt) || 50));
+      S.yaw = Number.isFinite(S.yaw) ? S.yaw % 360 : 0;
       chooseMap();
       header();
       update();
       if (S.stars.length) send('economy');
       break;
+    case 'mapAwake':
+      mapAwake = msg.active;
+      if (mapAwake) draw();
+      else releaseScene();
+      break;
+    case 'orbit':
+      if (!mini && S.view3d && !drag) {
+        S.yaw = msg.yaw;
+        S.tilt = msg.tilt;
+        fitTeam();
+        save();
+        redraw();
+      }
+      break;
     case 'sync': {
       let same = m?.id === msg.m.id,
         level = S.floor,
         last = fix()?.t;
-      if (S.tilt !== msg.S.tilt) relief = null;
+      if (drag?.orbit && same) {
+        msg.S.tilt = S.tilt;
+        msg.S.yaw = S.yaw;
+      }
       ({ m, layers, S, track, members, autoLayers, visible, plan, raid } = msg);
+      if (sceneUnavailable) S.view3d = false;
+      if (!S.view3d && scene) releaseScene();
       if (!same) {
         cat = { maps: [m], floors: layers, spots: { [m.id]: [] } };
         let az = autoLayers;

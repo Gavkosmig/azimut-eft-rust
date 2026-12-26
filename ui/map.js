@@ -58,22 +58,66 @@ function mapSize() {
   if (m.rot === 90) [w, h] = [h, w];
   return { w, h };
 }
+// Ground coordinates in metres. The same perspective transform is used in scene.js.
 function geometry(c = cam) {
-  let { w, h } = mapSize();
-  const pitch = S.view3d ? Math.cos((S.tilt * Math.PI) / 180) : 1;
-  h *= pitch;
-  let W = canvas.clientWidth,
-    H = canvas.clientHeight,
-    k = Math.min((W - 28) / w, (H - (mini ? 24 : 96)) / h) * c.z;
-  return { W, H, k, pitch, w: w * k, h: h * k, x: W / 2 - w * k * c.x, y: H / 2 - h * k * c.y };
+  const size = mapSize(),
+    W = canvas.clientWidth,
+    H = canvas.clientHeight;
+  const tilt = ((S.view3d ? S.tilt : 0) * Math.PI) / 180,
+    yaw = ((S.view3d ? S.yaw : 0) * Math.PI) / 180;
+  const pitch = Math.cos(tilt),
+    sin = Math.sin(tilt),
+    cs = Math.cos(yaw),
+    sn = Math.sin(yaw);
+  const focal = Math.max(W, H, 1) * 1.45;
+  const width = Math.max(1, W - 28),
+    height = Math.max(1, H - (mini ? 24 : 96));
+  let inv = 0;
+  for (const x of [-size.w / 2, size.w / 2])
+    for (const y of [-size.h / 2, size.h / 2]) {
+      const u = x * cs - y * sn,
+        v = x * sn + y * cs;
+      inv = Math.max(
+        inv,
+        Math.max((2 * Math.abs(u)) / width, (2 * Math.abs(v) * pitch) / height) + (v * sin) / focal,
+      );
+    }
+  const k = c.z / inv,
+    w = size.w * k,
+    h = size.h * k;
+  return {
+    W,
+    H,
+    k,
+    pitch,
+    sin,
+    cs,
+    sn,
+    focal,
+    w,
+    h,
+    cx: c.x,
+    cy: c.y,
+    x: W / 2 - w * c.x,
+    y: H / 2 - h * c.y,
+  };
 }
 function screen(p, a = geometry()) {
-  let [x, y] = uv(p);
-  return [a.x + x * a.w, a.y + y * a.h];
+  const [u, v] = uv(p),
+    x = (u - a.cx) * a.w,
+    y = (v - a.cy) * a.h;
+  const forward = x * a.sn + y * a.cs,
+    depth = Math.max(0.04, 1 - (forward * a.sin) / a.focal);
+  return [a.W / 2 + (x * a.cs - y * a.sn) / depth, a.H / 2 + (forward * a.pitch) / depth];
+}
+function groundOffset(x, y, a) {
+  const d = 1 / Math.max(0.05, 1 + (y * a.sin) / (a.pitch * a.focal));
+  return [((x * a.cs + (y * a.sn) / a.pitch) * d) / a.w, (((y * a.cs) / a.pitch - x * a.sn) * d) / a.h];
 }
 function point(x, y) {
-  let a = geometry();
-  return world((x - a.x) / a.w, (y - a.y) / a.h);
+  const a = geometry(),
+    [u, v] = groundOffset(x - a.W / 2, y - a.H / 2, a);
+  return world(a.cx + u, a.cy + v);
 }
 function resetView() {
   follow = true;
@@ -95,29 +139,27 @@ function fitTeam() {
   let x = ps.map((p) => p[0]),
     y = ps.map((p) => p[1]),
     a = geometry({ x: 0.5, y: 0.5, z: 1 });
-  target = {
-    x: (Math.min(...x) + Math.max(...x)) / 2,
-    y: (Math.min(...y) + Math.max(...y)) / 2,
-    z: Math.max(
-      0.75,
-      Math.min(
-        lockedZoom,
-        (a.W * 0.72) / a.w / (Math.max(...x) - Math.min(...x)),
-        (a.H * 0.65) / a.h / (Math.max(...y) - Math.min(...y)),
-      ),
-    ),
-  };
+  const cx = (Math.min(...x) + Math.max(...x)) / 2,
+    cy = (Math.min(...y) + Math.max(...y)) / 2;
+  let z = lockedZoom;
+  for (const [u, v] of ps) {
+    const dx = (u - cx) * a.w,
+      dy = (v - cy) * a.h,
+      t = dx * a.sn + dy * a.cs;
+    const footprint =
+      Math.max(Math.abs(dx * a.cs - dy * a.sn) / (0.36 * a.W), Math.abs(t * a.pitch) / (0.325 * a.H)) +
+      (t * a.sin) / a.focal;
+    if (footprint > 0) z = Math.min(z, 1 / footprint);
+  }
+  target = { x: cx, y: cy, z: Math.max(0.5, z) };
   draw();
 }
 function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
   let a = geometry(target),
     z = Math.min(18, Math.max(0.65, target.z * f));
   follow = false;
-  target = {
-    x: target.x + ((x - a.W / 2) / a.w) * (1 - target.z / z),
-    y: target.y + ((y - a.H / 2) / a.h) * (1 - target.z / z),
-    z,
-  };
+  const [dx, dy] = groundOffset(x - a.W / 2, y - a.H / 2, a);
+  target = { x: target.x + dx * (1 - target.z / z), y: target.y + dy * (1 - target.z / z), z };
   lockedZoom = z;
   draw();
 }
@@ -136,7 +178,8 @@ function chooseMap() {
   m = cat.maps.find((x) => x.id === S.map) || cat.maps[0];
   spots = cat.spots[m.id] || [];
   layers = cat.floors.filter((f) => f[0] === m.id);
-  relief = heatImage = approaches = null;
+  releaseScene();
+  heatImage = approaches = null;
   base = img('maps/' + m.id + '.png', (image) => {
     if (!mini && image === base) prepareTerrain(image);
   });
@@ -174,14 +217,14 @@ function applyFloor(centre = false) {
       return;
     }
     let [, key, w, h, x, y, iw, ih] = level.map((s, i) => (i < 2 ? s : +s));
-    img('floors/' + m.id + '~' + key + '.png', (image) => {
+    const onFloor = (image) => {
       if (v !== revision) return;
+      const size = mapSize(),
+        scale = Math.min(size.w / w, size.h / h);
       if (auto && fix()) {
-        const a = geometry(),
-          [px, py] = screen(fix().p, a),
-          k = Math.min(a.w / w, a.h / a.pitch / h);
-        const fx = Math.floor((px - a.x - a.w / 2) / k + w / 2 - x),
-          fy = Math.floor((py - a.y - a.h / 2) / k / a.pitch + h / 2 - y);
+        const [u, v0] = uv(fix().p);
+        const fx = Math.floor(((u - 0.5) * size.w) / scale + w / 2 - x),
+          fy = Math.floor(((v0 - 0.5) * size.h) / scale + h / 2 - y);
         if (fx < 0 || fy < 0 || fx >= iw || fy >= ih) return attempt(n + 1);
         const t = document.createElement('canvas');
         t.width = t.height = 1;
@@ -192,16 +235,17 @@ function applyFloor(centre = false) {
       floorImage = { key, w, h, x, y, iw, ih, image };
       hud();
       if (centre && !auto) {
-        let a = geometry({ x: 0.5, y: 0.5, z: 1 }),
-          k = Math.min(a.w / w, a.h / a.pitch / h);
+        const a = geometry({ x: 0.5, y: 0.5, z: 1 });
         target = {
-          x: 0.5 + ((x + iw / 2 - w / 2) * k) / a.w,
-          y: 0.5 + ((y + ih / 2 - h / 2) * k * a.pitch) / a.h,
-          z: Math.min(14, Math.max(1, (0.76 * Math.min(a.W / iw, a.H / ih / a.pitch)) / k)),
+          x: 0.5 + ((x + iw / 2 - w / 2) * scale) / size.w,
+          y: 0.5 + ((y + ih / 2 - h / 2) * scale) / size.h,
+          z: Math.min(14, Math.max(1, (0.76 * Math.min(a.W / iw, a.H / ih)) / (a.k * scale))),
         };
         follow = false;
       }
-    });
+    };
+    if (floorImage?.key === key) onFloor(floorImage.image);
+    else img('floors/' + m.id + '~' + key + '.png', onFloor);
   }
   attempt(0);
 }
@@ -215,7 +259,8 @@ function routeGaps(from, o) {
 function path(ps, col, width, dash = []) {
   if (!ps.length) return;
   g.beginPath();
-  for (const p of ps) g.lineTo(...screen(p));
+  const a = geometry();
+  for (const p of ps) g.lineTo(...screen(p, a));
   g.strokeStyle = col;
   g.lineWidth = width;
   g.lineJoin = 'round';
@@ -347,26 +392,34 @@ function player(f, name, col, a, halo = true) {
   g.restore();
   if (!mini) label(x, y + 30, name, col);
 }
+let mapAwake = !mini,
+  lastPaint = 0;
 function draw() {
-  if (!dirty) {
+  if (!dirty && mapAwake && page === 'map') {
     dirty = true;
     requestAnimationFrame(paint);
   }
 }
-function paint() {
+function paint(now) {
   dirty = false;
-  if (!m) return;
+  if (!m || !mapAwake || page !== 'map') return;
+  if (S.view3d && now - lastPaint < 33) {
+    draw();
+    return;
+  }
+  lastPaint = now;
+
   let moving = false;
   for (let k of ['x', 'y', 'z']) {
     let d = target[k] - cam[k];
     if (Math.abs(d) > 0.00008) {
-      cam[k] += d * 0.19;
+      cam[k] += d * (S.view3d ? 0.34 : 0.19);
       moving = true;
     } else cam[k] = target[k];
   }
   const a = geometry(),
     { W, H } = a,
-    dpr = devicePixelRatio;
+    dpr = S.view3d ? Math.min(devicePixelRatio, 1.25) : devicePixelRatio;
   if (!W || !H) return;
   if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
     canvas.width = Math.round(W * dpr);
@@ -380,15 +433,30 @@ function paint() {
     g.arc(W / 2, H / 2, Math.min(W, H) / 2, 0, 2 * Math.PI);
     g.clip();
   }
-  const bg = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.8);
-  bg.addColorStop(0, '#2a342c');
-  bg.addColorStop(1, '#101513');
-  g.fillStyle = bg;
-  g.fillRect(0, 0, W, H);
-  if (base?.naturalWidth) {
-    let k = Math.min(a.w / base.width, a.h / a.pitch / base.height),
+  let heat = null;
+  if (S.layers.includes('heat') && approaches) heat = heatImage ??= forecast();
+  const use3d = S.view3d && base?.naturalWidth;
+  if (use3d) {
+    try {
+      renderScene(a, heat);
+    } catch (error) {
+      console.warn(error);
+      g.restore();
+      disable3d();
+      return;
+    }
+  } else {
+    if (scene) releaseScene();
+    const bg = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.8);
+    bg.addColorStop(0, '#2a342c');
+    bg.addColorStop(1, '#101513');
+    g.fillStyle = bg;
+    g.fillRect(0, 0, W, H);
+  }
+  if (!use3d && base?.naturalWidth) {
+    let k = Math.min(a.w / base.width, a.h / base.height),
       w = base.width * k,
-      h = base.height * k * a.pitch;
+      h = base.height * k;
     const x = a.x + (a.w - w) / 2,
       y = a.y + (a.h - h) / 2;
     g.save();
@@ -396,10 +464,6 @@ function paint() {
     g.globalAlpha = floorImage ? 0.42 : 1;
     g.drawImage(base, x, y, w, h);
     g.filter = 'none';
-    if (S.view3d && !floorImage) {
-      relief ??= buildings(base);
-      g.drawImage(relief, x, y, w, h);
-    }
     if (floorImage) {
       let f = floorImage;
       g.globalAlpha = 1;
@@ -407,34 +471,33 @@ function paint() {
       g.drawImage(f.image, x + (w * f.x) / f.w, y + (h * f.y) / f.h, (w * f.iw) / f.w, (h * f.ih) / f.h);
     }
     g.restore();
-    if (S.layers.includes('heat') && approaches) {
-      heatImage ??= forecast();
-      g.drawImage(heatImage, a.x, a.y, a.w, a.h);
-    }
+    if (heat) g.drawImage(heat, a.x, a.y, a.w, a.h);
   }
   let step = 100;
   while (step * a.k < 64) step *= 2;
   while (step * a.k > 152) step /= 2;
   const grid = step * a.k,
-    row = grid * a.pitch;
-  g.lineWidth = 1;
-  g.font = '10px Consolas';
-  g.strokeStyle = '#d3e2be16';
-  g.fillStyle = '#aabaad78';
-  g.beginPath();
-  for (let x = (a.x % grid) - grid; x < W; x += grid) {
-    g.moveTo(x, 0);
-    g.lineTo(x, H);
-    for (let y = (a.y % row) - row; y < H; y += row) {
-      g.fillRect(x - 2, y, 5, 1);
-      g.fillRect(x, y - 2, 1, 5);
+    row = grid;
+  if (!use3d) {
+    g.lineWidth = 1;
+    g.font = '10px Consolas';
+    g.strokeStyle = '#d3e2be16';
+    g.fillStyle = '#aabaad78';
+    g.beginPath();
+    for (let x = (a.x % grid) - grid; x < W; x += grid) {
+      g.moveTo(x, 0);
+      g.lineTo(x, H);
+      for (let y = (a.y % row) - row; y < H; y += row) {
+        g.fillRect(x - 2, y, 5, 1);
+        g.fillRect(x, y - 2, 1, 5);
+      }
     }
+    for (let y = a.y % row; y < H; y += row) {
+      g.moveTo(0, y);
+      g.lineTo(W, y);
+    }
+    g.stroke();
   }
-  for (let y = a.y % row; y < H; y += row) {
-    g.moveTo(0, y);
-    g.lineTo(W, y);
-  }
-  g.stroke();
   hits = [];
   if (S.layers.includes('trail'))
     path(
@@ -508,6 +571,8 @@ function paint() {
     g.lineTo(0, 18);
     g.stroke();
     circle(0, 0, 14, '#b7c1af', '#182018', 1);
+    const north = Math.atan2(a.sn, a.cs * a.pitch);
+    g.rotate(north);
     g.fillStyle = colors.goal;
     g.beginPath();
     g.moveTo(0, -12);
@@ -517,7 +582,9 @@ function paint() {
     g.fill();
     g.textAlign = 'center';
     g.font = 'bold 11px Consolas';
-    g.fillText('С', 0, -22);
+    g.translate(0, -24);
+    g.rotate(-north);
+    g.fillText('С', 0, 4);
     g.restore();
     g.fillStyle = '#becab9';
     g.fillRect(82, H - 84, grid, 2);
@@ -525,7 +592,7 @@ function paint() {
     g.fillRect(82 + grid, H - 89, 2, 6);
     g.textAlign = 'left';
     g.font = '11px Consolas';
-    g.fillText(step + ' м', 82, H - 94);
+    g.fillText(step + (use3d ? ' м в центре' : ' м'), 82, H - 94);
   }
   const pct = $('#pct');
   if (pct) pct.textContent = Math.round(cam.z * 100) + '%';
@@ -541,12 +608,22 @@ canvas.oncontextmenu = (e) => {
     picking = false;
     hud();
     draw();
-  } else resetView();
+  } else if (!S.view3d) resetView();
 };
 canvas.onpointerdown = (e) => {
-  if (e.button) return;
+  const orbit = S.view3d && e.button === 2 && !picking;
+  if (e.button && !orbit) return;
   canvas.setPointerCapture(e.pointerId);
-  drag = { x: e.offsetX, y: e.offsetY, c: { ...cam }, moved: false };
+  drag = {
+    x: e.offsetX,
+    y: e.offsetY,
+    c: { ...cam },
+    moved: false,
+    orbit,
+    yaw: S.yaw,
+    tilt: S.tilt,
+    k: geometry().k,
+  };
   $('#tip').style.display = 'none';
   popup();
 };
@@ -562,9 +639,18 @@ canvas.onpointermove = (e) => {
       dy = e.offsetY - y;
     if (Math.hypot(dx, dy) > 3 || drag.moved) {
       drag.moved = true;
-      follow = false;
-      let a = geometry(c);
-      target = { x: c.x - dx / a.w, y: c.y - dy / a.h, z: c.z };
+      if (drag.orbit) {
+        S.yaw = (drag.yaw + dx * 0.42 + 3600) % 360;
+        S.tilt = Math.min(68, Math.max(12, drag.tilt - dy * 0.27));
+        const k = geometry({ x: c.x, y: c.y, z: 1 }).k;
+        target = { ...c, z: Math.max(0.5, Math.min(18, drag.k / k)) };
+      } else {
+        follow = false;
+        const a = geometry(c),
+          [startX, startY] = groundOffset(x - a.W / 2, y - a.H / 2, a),
+          [endX, endY] = groundOffset(e.offsetX - a.W / 2, e.offsetY - a.H / 2, a);
+        target = { x: c.x + startX - endX, y: c.y + startY - endY, z: c.z };
+      }
       cam = { ...target };
       draw();
     }
@@ -588,11 +674,27 @@ canvas.onpointerleave = () => {
   hover = null;
   draw();
 };
-canvas.onpointercancel = () => (drag = null);
+function finishOrbit() {
+  if (mini) send('orbit', { yaw: S.yaw, tilt: S.tilt });
+  else {
+    save();
+    redraw();
+  }
+}
+canvas.onpointercancel = () => {
+  if (drag?.orbit) finishOrbit();
+  drag = null;
+};
 canvas.onpointerup = (e) => {
   if (!drag) return;
-  let click = !drag.moved;
+  let click = !drag.moved,
+    orbit = drag.orbit;
   drag = null;
+  if (orbit) {
+    if (click) resetView();
+    else finishOrbit();
+    return;
+  }
   if (!click) return;
   if (picking) {
     let p = point(e.offsetX, e.offsetY);
