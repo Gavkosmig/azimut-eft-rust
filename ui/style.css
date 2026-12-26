@@ -402,6 +402,50 @@ main {
   top: 18px;
   right: 18px;
 }
+.layers button[data-a="view3d"] {
+  font-size: 14px;
+  font-weight: 700;
+}
+.layers button.active {
+  color: #141a12;
+  background: var(--accent);
+}
+.heatKey,
+.countdown {
+  top: 74px;
+  right: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.heatKey {
+  left: 18px;
+  right: auto;
+  padding: 8px 11px;
+  font-size: 12px;
+}
+.heatKey i {
+  width: 52px;
+  height: 6px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #ffd348, #ff8537, #ff2533);
+}
+.countdown button {
+  color: inherit;
+  font: inherit;
+  border-radius: inherit;
+}
+.countdown.mono { font-size: 15px; font-weight: 600; }
+.countdown.running { color: var(--accent); }
+.countdown.soon { color: var(--amber); }
+.countdown.urgent { color: #ffada8; background: #481c19; }
+body.mini .countdown {
+  top: 9px;
+  right: 9px;
+  padding: 7px 10px;
+  pointer-events: none;
+}
+#minutes { width: 85px; }
 .zoom {
   right: 18px;
   bottom: 67px;

@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.2.3', auto: true },
+  updates = { state: 'idle', current: '1.3.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -70,6 +70,7 @@ const titles = {
   goal: 'Задания',
   route: 'Маршрут',
   trail: 'Пройденный путь',
+  heat: 'Тепловая карта ЧВК',
 };
 const shotWarnings = {
   conflict: 'Кнопка занята в Азимуте. Выберите другую.',
@@ -187,6 +188,14 @@ function hud() {
   let f = fix();
   $('#hud').innerHTML =
     zooms +
+    clockBadge() +
+    (!mini && S.layers.includes('heat')
+      ? '<div class="glass heatKey">' +
+        (visible.some((s) => s.type === 'spawn')
+          ? '<i></i>Прогноз от спавнов'
+          : 'Нет данных о спавнах') +
+        '</div>'
+      : '') +
     (mini
       ? '<div class="miniInfo glass mono">' +
         (f ? f.p.map(Math.round).join(' / ') + ' · ' + floor : 'Жду снимок') +
@@ -195,6 +204,12 @@ function hud() {
         btn('maps', icon('map') + esc(m.name) + icon('down', 15), 'loc') +
         (layers.length ? btn('floors', esc(floor) + icon('down', 13), 'floor') : '') +
         '</div><div class="dock layers">' +
+        btn(
+          'view3d',
+          '3D',
+          S.view3d ? 'active' : '',
+          S.view3d ? 'Вернуться в 2D' : 'Объёмные здания на общем плане',
+        ) +
         btn('layers', icon('layers') + 'Слои') +
         '</div>' +
         '<div class="dock legend">' +
@@ -230,6 +245,7 @@ function hud() {
                   ib('clear', 'close', 'Снять выделение') +
                   '</div>'
                 : ''));
+  tickClock();
   draw();
 }
 let lootIndex = 0;
@@ -300,6 +316,8 @@ function redraw() {
         spots: [],
         layers,
         S,
+        raid,
+        approaches: S.layers.includes('heat') ? approaches : null,
         track: track.slice(-400),
         members,
         autoLayers,
@@ -315,12 +333,16 @@ function save() {
 }
 function update() {
   if (!m || mini) return;
-  popup();
+  if (!$('#minutes')) popup();
   save();
+  requestPlan();
+}
+function requestPlan() {
   let f = fix();
   send('plan', {
     request: {
       map: S.map,
+      roads: S.roads,
       active: S.active,
       done: S.done,
       checked: S.checked,
@@ -337,13 +359,14 @@ function switchMap(id) {
   if (!cat.maps.some((x) => x.id === id)) return false;
   if (id !== S.map) {
     if (
-      (track.length || S.start) &&
-      !confirm('При смене карты сбросятся спавн и путь рейда. Продолжить?')
+      (track.length || S.start || raid.end || raid.left !== null) &&
+      !confirm('При смене карты сбросятся спавн, таймер и путь рейда. Продолжить?')
     )
       return false;
     stopReplay();
     preview = null;
     S.map = id;
+    raid = { end: 0, left: null };
     S.floor = 'auto';
     S.start = null;
     S.exit = '';
@@ -441,11 +464,18 @@ function panel() {
       body =
         '<div class="between"><div><h2>' +
         Math.round(plan.length || 0) +
-        ' м</h2><small>По прямой · точек ' +
+        ' м</h2><small>Точек в плане · ' +
         order.length +
         '</small></div>' +
         btn('start', icon('pin', 16) + 'Спавн', 'outlined') +
         '</div>';
+    body =
+      tabs('routing', { roads: 'По дорогам', direct: 'По прямой' }, S.roads ? 'roads' : 'direct') +
+      '<div class="spaced">' +
+      body +
+      '</div>';
+    if (start && S.roads && order.some((o) => o.p && !o.path))
+      body += '<p class="hint">Оранжевый пунктир — путь не найден, показано направление по прямой.</p>';
     if (order.length)
       body +=
         cap(start ? 'Порядок остановок' : 'В маршруте') +
@@ -652,6 +682,11 @@ function layerMenu() {
       Object.entries(titles)
         .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) + v, 'wide'))
         .join('') +
+      '<div class="hint">Тёплые зоны — вероятные направления от спавнов, без данных о реальных игроках.</div>' +
+      (S.view3d
+        ? cap('Наклон · высота зданий условная') +
+          tabs('tilt', { 35: '35°', 50: '50°', 60: '60°' }, String(S.tilt))
+        : '') +
       cap('Режим выходов') +
       tabs('side', { pmc: 'ЧВК', scav: 'Дикий', none: 'Скрыть' }, S.side),
     true,
@@ -754,6 +789,31 @@ function action(a) {
       break;
     case 'layers':
       layerMenu();
+      break;
+    case 'view3d':
+      popup();
+      S.view3d = !S.view3d;
+      fitTeam();
+      save();
+      redraw();
+      break;
+    case 'tilt':
+      S.tilt = +v;
+      relief = null;
+      fitTeam();
+      save();
+      redraw();
+      layerMenu();
+      break;
+    case 'routing':
+      S.roads = v === 'roads';
+      update();
+      break;
+    case 'clock':
+      clockMenu();
+      break;
+    case 'timer':
+      timerAction(v);
       break;
     case 'layer':
       toggle(S.layers, v);
@@ -871,10 +931,11 @@ function action(a) {
     }
     case 'new':
       if (
-        !(S.start || track.length) ||
-        confirm('Сбросить спавн, путь и посещённые комнаты? Задания сохранятся.')
+        !(S.start || track.length || raid.end || raid.left !== null) ||
+        confirm('Сбросить спавн, таймер, путь и посещённые комнаты? Задания сохранятся.')
       ) {
         stopReplay();
+        raid = { end: 0, left: null };
         preview = null;
         track = [];
         S.start = null;
@@ -974,6 +1035,10 @@ function receive(msg) {
         floor: 'auto',
         side: 'pmc',
         playerHalo: true,
+        roads: true,
+        view3d: false,
+        tilt: 50,
+        minutes: 40,
         layers: ['lock', 'cache', 'goal', 'exit', 'route', 'trail'],
         rooms: [],
         visited: [],
@@ -997,13 +1062,15 @@ function receive(msg) {
       let same = m?.id === msg.m.id,
         level = S.floor,
         last = fix()?.t;
-      ({ m, layers, S, track, members, autoLayers, visible, plan } = msg);
+      if (S.tilt !== msg.S.tilt) relief = null;
+      ({ m, layers, S, track, members, autoLayers, visible, plan, raid } = msg);
       if (!same) {
         cat = { maps: [m], floors: layers, spots: { [m.id]: [] } };
         let az = autoLayers;
         chooseMap();
         autoLayers = az;
       }
+      approaches = msg.approaches;
       if (!same || level !== S.floor || (S.floor === 'auto' && last !== fix()?.t)) applyFloor();
       if (last !== fix()?.t) follow = true;
       fitTeam();
@@ -1011,6 +1078,13 @@ function receive(msg) {
       hud();
       break;
     }
+    case 'terrain':
+      if (msg.map === m.id) {
+        approaches = msg.lines;
+        heatImage = null;
+        requestPlan();
+      }
+      break;
     case 'plan':
       if (msg.map === m.id) {
         plan = msg.plan;

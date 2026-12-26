@@ -1,4 +1,5 @@
 const paths = {
+  clock: 'M12 3a9 9 0 1 1 0 18 9 9 0 1 1 0-18 M12 7v5l4 2',
   map: 'M3 5l6-3 6 3 6-3v17l-6 3-6-3-6 3z M9 2v17 M15 5v17',
   tasks: 'M9 5H5v16h14V5h-4 M9 3h6v4H9z M8 13l3 3 5-6',
   loot: 'M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M8 4l9 5',

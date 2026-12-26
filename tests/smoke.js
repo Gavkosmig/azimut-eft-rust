@@ -20,6 +20,51 @@ if (location.search === '?mode=0') {
     hasFolder = true;
     header();
     await snap('board');
+    const waitFor = async (test) => {
+      for (let i = 0; i < 60 && !test(); i++) await sleep(50);
+      return !!test();
+    };
+    check(
+      await waitFor(() => typeof approaches !== 'undefined' && approaches?.length),
+      'spawn flow field',
+    );
+    action('view3d');
+    action('layer:heat');
+    await sleep(250);
+    check(S.view3d && geometry().pitch < 1 && !!relief && !!heatImage, 'buildings and heat layer');
+    const pin = [120, 80],
+      back = point(...screen(pin));
+    check(Math.hypot(pin[0] - back[0], pin[1] - back[1]) < 0.0001, '3D picking');
+    await snap('terrain');
+    action('layer:heat');
+    action('tilt:35');
+    popup();
+    target = { x: 0.4, y: 0.47, z: 2 };
+    await snap('buildings');
+    check(Math.abs(geometry().pitch - Math.cos((35 * Math.PI) / 180)) < 0.001, 'change tilt');
+    resetView();
+    action('view3d');
+    check(geometry().pitch === 1 && !S.layers.includes('heat'), 'return to 2D');
+    action('clock');
+    $('#minutes').value = 12;
+    action('timer:start');
+    check(remaining() === 720 && !!raid.end, 'start countdown');
+    action('timer:pause');
+    check(raid.left === 720 && !raid.end, 'pause clock');
+    action('timer:resume');
+    check(remaining(raid.end + 1000) === 0, 'clock stops at zero');
+    raid.end = Date.now() + 290000;
+    tickClock();
+    check(!!$('.countdown.soon'), 'five-minute warning');
+    raid.end = Date.now() + 59000;
+    tickClock();
+    check(!!$('.countdown.urgent'), 'one-minute warning');
+    action('timer:reset');
+    check(!raid.end && raid.left === null, 'reset clock');
+    for (const loc of cat.maps) {
+      switchMap(loc.id);
+      check(await waitFor(() => Array.isArray(approaches) && base.naturalWidth), 'terrain ' + loc.id);
+    }
     openPage('tasks');
     action('select:657315df034d76585f032e01');
     $('.quest-actions [data-a^="showGoal:"]').click();
@@ -87,15 +132,27 @@ if (location.search === '?mode=0') {
     await snap('pack');
     action('tab:route');
     check(plan.order.length >= 3 && plan.length > 0, 'route');
+    check(await waitFor(() => plan.order.some((o) => o.path?.length > 2)), 'route follows terrain');
+    check(
+      plan.order.every(
+        (o) => !o.path || o.leg + 0.001 >= Math.hypot(o.path[0][0] - o.p[0], o.path[0][1] - o.p[1]),
+      ),
+      'road distances',
+    );
+    action('routing:direct');
+    check(await waitFor(() => !plan.order.some((o) => o.path)), 'direct mode');
+    action('routing:roads');
     action('floor:First_Floor');
     await sleep(600);
     check(floorImage?.key === 'First_Floor', 'interior');
     action('floor:base');
     await snap('route');
     action('floor:auto');
+    action('view3d');
     post('fixture');
     await sleep(1850);
     check(floorImage?.key === 'Third_Floor', 'auto floor by height and mask');
+    action('view3d');
     post('new');
     await sleep(420);
     openPage('loot');
@@ -186,6 +243,11 @@ if (location.search === '?mode=0') {
     action('playerHalo');
     await snap('mini', true);
     action('playerHalo');
+    action('clock');
+    action('timer:start');
+    action('view3d');
+    action('layer:heat');
+    await snap('miniRaid', true);
     post('test', { checks, errors, complete: true });
   })()
     .catch((e) => check(false, e.stack))

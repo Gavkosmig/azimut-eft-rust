@@ -51,15 +51,21 @@ function world(u, v) {
   return [l + u * (r - l), t + v * (b - t)];
 }
 const inMap = (p) => p && uv(p).every((v) => v >= 0 && v <= 1);
-function geometry(c = cam) {
+function mapSize() {
   let [l, t, r, b] = m.bounds,
     w = Math.abs(l - r),
     h = Math.abs(b - t);
   if (m.rot === 90) [w, h] = [h, w];
+  return { w, h };
+}
+function geometry(c = cam) {
+  let { w, h } = mapSize();
+  const pitch = S.view3d ? Math.cos((S.tilt * Math.PI) / 180) : 1;
+  h *= pitch;
   let W = canvas.clientWidth,
     H = canvas.clientHeight,
     k = Math.min((W - 28) / w, (H - (mini ? 24 : 96)) / h) * c.z;
-  return { W, H, k, w: w * k, h: h * k, x: W / 2 - w * k * c.x, y: H / 2 - h * k * c.y };
+  return { W, H, k, pitch, w: w * k, h: h * k, x: W / 2 - w * k * c.x, y: H / 2 - h * k * c.y };
 }
 function screen(p, a = geometry()) {
   let [x, y] = uv(p);
@@ -130,7 +136,10 @@ function chooseMap() {
   m = cat.maps.find((x) => x.id === S.map) || cat.maps[0];
   spots = cat.spots[m.id] || [];
   layers = cat.floors.filter((f) => f[0] === m.id);
-  base = img('maps/' + m.id + '.png');
+  relief = heatImage = approaches = null;
+  base = img('maps/' + m.id + '.png', (image) => {
+    if (!mini && image === base) prepareTerrain(image);
+  });
   cam = target = { x: 0.5, y: 0.5, z: 1 };
   floorImage = null;
   autoLayers = [];
@@ -170,9 +179,9 @@ function applyFloor(centre = false) {
       if (auto && fix()) {
         const a = geometry(),
           [px, py] = screen(fix().p, a),
-          k = Math.min(a.w / w, a.h / h);
+          k = Math.min(a.w / w, a.h / a.pitch / h);
         const fx = Math.floor((px - a.x - a.w / 2) / k + w / 2 - x),
-          fy = Math.floor((py - a.y - a.h / 2) / k + h / 2 - y);
+          fy = Math.floor((py - a.y - a.h / 2) / k / a.pitch + h / 2 - y);
         if (fx < 0 || fy < 0 || fx >= iw || fy >= ih) return attempt(n + 1);
         const t = document.createElement('canvas');
         t.width = t.height = 1;
@@ -184,11 +193,11 @@ function applyFloor(centre = false) {
       hud();
       if (centre && !auto) {
         let a = geometry({ x: 0.5, y: 0.5, z: 1 }),
-          k = Math.min(a.w / w, a.h / h);
+          k = Math.min(a.w / w, a.h / a.pitch / h);
         target = {
           x: 0.5 + ((x + iw / 2 - w / 2) * k) / a.w,
-          y: 0.5 + ((y + ih / 2 - h / 2) * k) / a.h,
-          z: Math.min(14, Math.max(1, (0.76 * Math.min(a.W / iw, a.H / ih)) / k)),
+          y: 0.5 + ((y + ih / 2 - h / 2) * k * a.pitch) / a.h,
+          z: Math.min(14, Math.max(1, (0.76 * Math.min(a.W / iw, a.H / ih / a.pitch)) / k)),
         };
         follow = false;
       }
@@ -370,15 +379,20 @@ function paint() {
   g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
   if (base?.naturalWidth) {
-    let k = Math.min(a.w / base.width, a.h / base.height),
+    let k = Math.min(a.w / base.width, a.h / a.pitch / base.height),
       w = base.width * k,
-      h = base.height * k;
+      h = base.height * k * a.pitch;
     const x = a.x + (a.w - w) / 2,
       y = a.y + (a.h - h) / 2;
     g.save();
     g.filter = 'sepia(32%) hue-rotate(14deg) saturate(75%) brightness(.89) contrast(.9)';
     g.globalAlpha = floorImage ? 0.42 : 1;
     g.drawImage(base, x, y, w, h);
+    g.filter = 'none';
+    if (S.view3d && !floorImage) {
+      relief ??= buildings(base);
+      g.drawImage(relief, x, y, w, h);
+    }
     if (floorImage) {
       let f = floorImage;
       g.globalAlpha = 1;
@@ -386,11 +400,16 @@ function paint() {
       g.drawImage(f.image, x + (w * f.x) / f.w, y + (h * f.y) / f.h, (w * f.iw) / f.w, (h * f.ih) / f.h);
     }
     g.restore();
+    if (S.layers.includes('heat') && approaches) {
+      heatImage ??= forecast();
+      g.drawImage(heatImage, a.x, a.y, a.w, a.h);
+    }
   }
   let step = 100;
   while (step * a.k < 64) step *= 2;
   while (step * a.k > 152) step /= 2;
-  const grid = step * a.k;
+  const grid = step * a.k,
+    row = grid * a.pitch;
   g.lineWidth = 1;
   g.font = '10px Consolas';
   g.strokeStyle = '#d3e2be16';
@@ -399,12 +418,12 @@ function paint() {
   for (let x = (a.x % grid) - grid; x < W; x += grid) {
     g.moveTo(x, 0);
     g.lineTo(x, H);
-    for (let y = (a.y % grid) - grid; y < H; y += grid) {
+    for (let y = (a.y % row) - row; y < H; y += row) {
       g.fillRect(x - 2, y, 5, 1);
       g.fillRect(x, y - 2, 1, 5);
     }
   }
-  for (let y = a.y % grid; y < H; y += grid) {
+  for (let y = a.y % row; y < H; y += row) {
     g.moveTo(0, y);
     g.lineTo(W, y);
   }
@@ -419,9 +438,15 @@ function paint() {
   const order = plan.order || [],
     origin = !replaying && inMap(fix()?.p) ? fix().p : S.start;
   if (origin && S.layers.includes('route') && !replaying) {
-    let line = [origin, ...order.map((q) => q.p).filter(Boolean)];
-    path(line, '#101610a0', 5);
-    path(line, colors.goal, 2.5, [9, 5]);
+    let from = origin;
+    for (const o of order) {
+      if (!o.p) continue;
+      const routed = S.roads && o.path?.length,
+        line = routed ? o.path : [from, o.p];
+      path(line, '#101610bf', 5);
+      path(line, S.roads && !routed ? colors.lock : colors.goal, 2.5, routed ? [] : [9, 5]);
+      from = o.p;
+    }
   }
   for (let type of ['spawn', 'cache', 'lock', 'exit', 'loot', 'goal'])
     for (const o of visible)
