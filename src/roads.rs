@@ -1,0 +1,195 @@
+use crate::engine::{Map, Pt};
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+pub struct Grid {
+    pub id: String,
+    w: usize,
+    h: usize,
+    cost: Vec<u8>,
+}
+impl Grid {
+    pub fn new(map: &Map, w: usize, h: usize, cells: &str) -> Option<Self> {
+        if !(2..=800).contains(&w)
+            || !(2..=1000).contains(&h)
+            || cells.len() != w * h
+            || !cells.bytes().all(|c| matches!(c, b'0'..=b'6'))
+        {
+            return None;
+        }
+        Some(Self {
+            id: map.id.clone(),
+            w,
+            h,
+            cost: cells.bytes().map(|b| b - b'0').collect(),
+        })
+    }
+    fn nearest(&self, map: &Map, p: Pt) -> Option<usize> {
+        let [u, v] = map.pos(p);
+        if ![u, v].iter().all(|c| (0.0..=1.0).contains(c)) {
+            return None;
+        }
+        let (x, y) = ((u * self.w as f64) as usize, (v * self.h as f64) as usize);
+        // Some goals are inside a building. Snap to a nearby accessible cell only.
+        let mut best = None;
+        for r in 0..=7 {
+            for j in y.saturating_sub(r)..=(y + r).min(self.h - 1) {
+                for i in x.saturating_sub(r)..=(x + r).min(self.w - 1) {
+                    let k = j * self.w + i;
+                    if self.cost[k] != 0 {
+                        let score = (i.abs_diff(x).pow(2) + j.abs_diff(y).pow(2), k);
+                        best = Some(best.map_or(score, |b| score.min(b)));
+                    }
+                }
+            }
+            if best.is_some() {
+                break;
+            }
+        }
+        best.map(|(_, k)| k)
+    }
+    fn world(&self, map: &Map, i: usize) -> Pt {
+        let (mut u, mut v) = (
+            ((i % self.w) as f64 + 0.5) / self.w as f64,
+            ((i / self.w) as f64 + 0.5) / self.h as f64,
+        );
+        if map.rot == 90 {
+            (u, v) = (v, 1. - u);
+        }
+        let [l, t, r, b] = map.bounds;
+        [l + u * (r - l), t + v * (b - t)]
+    }
+
+    // One destination uses A*. Multiple sources build a shared tree for the heat layer.
+    fn search(&self, roots: &[usize], target: Option<usize>) -> Vec<usize> {
+        let mut prev = vec![usize::MAX; self.cost.len()];
+        let mut best = vec![u32::MAX; self.cost.len()];
+        let mut heap = BinaryHeap::new();
+        let w = self.w;
+        for &root in roots {
+            prev[root] = root;
+            best[root] = 0;
+            heap.push(Reverse((0, 0, root)));
+        }
+        while let Some(Reverse((_, d, i))) = heap.pop() {
+            if d != best[i] {
+                continue;
+            }
+            if Some(i) == target {
+                break;
+            }
+            let (x, y) = (i % w, i / w);
+            for ny in y.saturating_sub(1)..=(y + 1).min(self.h - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let j = ny * w + nx;
+                    if self.cost[j] == 0 || j == i {
+                        continue;
+                    }
+                    let diag = x != nx && y != ny;
+                    if diag && (self.cost[y * w + nx] == 0 || self.cost[ny * w + x] == 0) {
+                        continue;
+                    }
+                    let next =
+                        d + u32::from(self.cost[i] + self.cost[j]) * if diag { 14 } else { 10 };
+                    if next >= best[j] {
+                        continue;
+                    }
+                    let h = target.map_or(0, |t| {
+                        let (a, b) = (nx.abs_diff(t % w), ny.abs_diff(t / w));
+                        (20 * a.max(b) + 8 * a.min(b)) as u32
+                    });
+                    best[j] = next;
+                    prev[j] = i;
+                    heap.push(Reverse((next + h, next, j)));
+                }
+            }
+        }
+        prev
+    }
+    fn trace(&self, map: &Map, prev: &[usize], mut i: usize, limit: usize) -> Vec<Pt> {
+        if prev[i] == usize::MAX {
+            return vec![];
+        }
+        let mut points = vec![self.world(map, i)];
+        let mut last = 0;
+        for _ in 0..limit {
+            let j = prev[i];
+            if j == i {
+                break;
+            }
+            let step = j as isize - i as isize;
+            if step == last {
+                points.pop();
+            }
+            points.push(self.world(map, j));
+            last = step;
+            i = j;
+        }
+        points
+    }
+    pub fn route(&self, map: &Map, from: Pt, to: Pt) -> Vec<Pt> {
+        let (Some(a), Some(b)) = (self.nearest(map, from), self.nearest(map, to)) else {
+            return vec![];
+        };
+        if a == b {
+            return vec![from, to];
+        }
+        let tree = self.search(&[b], Some(a));
+        let mut pts = self.trace(map, &tree, a, self.cost.len());
+        if !pts.is_empty() {
+            pts.insert(0, from);
+            pts.push(to);
+        }
+        pts
+    }
+    pub fn directions(&self, map: &Map, starts: &[Pt], hubs: &[Pt]) -> Vec<Vec<Pt>> {
+        let roots: Vec<_> = hubs.iter().filter_map(|&p| self.nearest(map, p)).collect();
+        if roots.is_empty() || starts.is_empty() {
+            return vec![];
+        }
+        let tree = self.search(&roots, None);
+        starts
+            .iter()
+            .filter_map(|&p| self.nearest(map, p))
+            .map(|start| self.trace(map, &tree, start, self.w.min(self.h) / 3))
+            .filter(|p| p.len() > 1)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn map() -> Map {
+        Map {
+            id: "test".into(),
+            name: String::new(),
+            bounds: [0., 0., 5., 5.],
+            rot: 180,
+        }
+    }
+    #[test]
+    fn bridge_and_no_cutting_corners() {
+        let grid = Grid::new(&map(), 5, 5, "3303333033111113303333033").unwrap();
+        let route = grid.route(&map(), [0.5, 0.5], [4.5, 0.5]);
+        assert!(route
+            .windows(2)
+            .any(|s| s[0][1] == 2.5 && s[1][1] == 2.5 && s[0][0] < 2.5 && s[1][0] > 2.5));
+        let blocked = Grid::new(&map(), 2, 2, "1001").unwrap();
+        assert!(blocked.route(&map(), [1., 1.], [4., 4.]).is_empty());
+    }
+    #[test]
+    fn prefer_road_to_direct_line_and_rotate() {
+        let mut m = map();
+        let grid = Grid::new(&m, 5, 5, "3333311111333333333333333").unwrap();
+        assert!(grid
+            .route(&m, [0.5, 0.5], [4.5, 0.5])
+            .iter()
+            .any(|p| p[1] == 1.5));
+        m.rot = 90;
+        assert!(grid
+            .route(&m, [0.5, 4.5], [0.5, 0.5])
+            .iter()
+            .any(|p| p[0] == 1.5));
+        assert!(Grid::new(&m, 5, 5, "999").is_none());
+    }
+}

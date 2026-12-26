@@ -103,6 +103,8 @@ pub struct Spot {
 }
 #[derive(Default, Serialize)]
 pub struct Catalog {
+    #[serde(skip)]
+    grid: Option<crate::roads::Grid>,
     pub maps: Vec<Map>,
     quests: Vec<Quest>,
     spots: HashMap<String, Vec<Spot>>,
@@ -233,6 +235,52 @@ impl Catalog {
     pub fn map(&self, id: &str) -> Option<&Map> {
         self.maps.iter().find(|m| m.id == id)
     }
+    pub fn terrain(&mut self, id: &str, w: usize, h: usize, cells: &str) -> Option<Vec<Vec<Pt>>> {
+        let map = self.map(id)?;
+        let grid = crate::roads::Grid::new(map, w, h, cells)?;
+        let spots = &self.spots[id];
+        let starts: Vec<_> = spots
+            .iter()
+            .filter(|s| s.kind == "spawn")
+            .map(|s| s.p)
+            .collect();
+        let mut hubs = vec![];
+        let center = map.bounds;
+        let span = (center[2] - center[0])
+            .abs()
+            .min((center[3] - center[1]).abs());
+        // Use groups of quest locations and locked rooms, rather than actual player locations.
+        let mut sites: Vec<_> = self
+            .quests
+            .iter()
+            .flat_map(|q| &q.goals)
+            .filter_map(|g| g.points.get(id))
+            .flatten()
+            .copied()
+            .collect();
+        sites.extend(spots.iter().filter(|s| s.kind == "lock").map(|s| s.p));
+        let mut density: Vec<_> = sites
+            .iter()
+            .map(|&p| {
+                (
+                    sites.iter().filter(|&&q| dist(p, q) < span * 0.075).count(),
+                    p,
+                )
+            })
+            .collect();
+        density.sort_by_key(|s| std::cmp::Reverse(s.0));
+        for (_, p) in density {
+            if hubs.iter().all(|&q| dist(q, p) > span * 0.24) {
+                hubs.push(p);
+            }
+            if hubs.len() == 6 {
+                break;
+            }
+        }
+        let paths = grid.directions(map, &starts, &hubs);
+        self.grid = Some(grid);
+        Some(paths)
+    }
     pub fn layers(&self, id: &str, fix: &Fix) -> Vec<&str> {
         self.zones
             .iter()
@@ -254,6 +302,7 @@ impl Catalog {
 #[serde(default, rename_all = "camelCase")]
 pub struct Request {
     pub map: String,
+    roads: bool,
     active: HashSet<String>,
     done: HashSet<String>,
     checked: HashSet<String>,
@@ -273,6 +322,8 @@ struct Goal {
     kind: String,
     p: Option<Pt>,
     leg: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    path: Vec<Pt>,
     needs: Vec<String>,
 }
 #[derive(Serialize, Default)]
@@ -502,8 +553,17 @@ impl Catalog {
                     }
                 }
             }
+            let grid = self.grid.as_ref().filter(|g| r.roads && g.id == r.map);
             for g in &mut order {
-                g.leg = dist(cursor.unwrap(), g.p.unwrap());
+                let (from, to) = (cursor.unwrap(), g.p.unwrap());
+                if let Some(grid) = grid {
+                    g.path = grid.route(map, from, to);
+                }
+                g.leg = if g.path.is_empty() {
+                    dist(from, to)
+                } else {
+                    g.path.windows(2).map(|p| dist(p[0], p[1])).sum()
+                };
                 length += g.leg;
                 cursor = g.p;
             }

@@ -404,7 +404,7 @@ unsafe fn start() -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| documents().join("Escape from Tarkov/Screenshots"));
     let mut feed = Feed::new(if qa { data.join("shots") } else { dir });
-    let catalog = Catalog::load();
+    let mut catalog = Catalog::load();
     let mut squad = Squad::new();
     let mut squad_err = squad
         .configure(settings["peers"].as_str().unwrap_or(""))
@@ -636,6 +636,15 @@ unsafe fn start() -> Result<()> {
                     );
                     if current["event"] == "sync" {
                         post(&overlay, &current)
+                    }
+                }
+                "terrain" if index == 0 && m["map"] == map => {
+                    let w = m["w"].as_u64().unwrap_or_default() as usize;
+                    let h = m["h"].as_u64().unwrap_or_default() as usize;
+                    if let Some(lines) =
+                        catalog.terrain(&map, w, h, m["cells"].as_str().unwrap_or_default())
+                    {
+                        post(&board, &json!({"event":"terrain","map":map,"lines":lines}));
                     }
                 }
                 "plan" if index == 0 => {
