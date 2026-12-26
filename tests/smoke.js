@@ -36,6 +36,11 @@ if (location.search === '?mode=0') {
       back = point(...screen(pin));
     check(Math.hypot(pin[0] - back[0], pin[1] - back[1]) < 0.0001, '3D picking');
     await snap('terrain');
+    const edge = surface(800, 120);
+    edge.fillStyle = '#1a2632';
+    edge.fillRect(0, 55, 12, 24);
+    const model = buildings(edge.canvas).getContext('2d');
+    check(!model.getImageData(790, 0, 10, 120).data.some(Boolean), 'building clipped at map edge');
     action('layer:heat');
     action('tilt:35');
     popup();
@@ -51,6 +56,9 @@ if (location.search === '?mode=0') {
     check(remaining() === 720 && !!raid.end, 'start countdown');
     action('timer:pause');
     check(raid.left === 720 && !raid.end, 'pause clock');
+    action('clock');
+    update();
+    check(!!$('[data-a="timer:resume"]'), 'timer popup survives position update');
     action('timer:resume');
     check(remaining(raid.end + 1000) === 0, 'clock stops at zero');
     raid.end = Date.now() + 290000;
@@ -61,6 +69,29 @@ if (location.search === '?mode=0') {
     check(!!$('.countdown.urgent'), 'one-minute warning');
     action('timer:reset');
     check(!raid.end && raid.left === null, 'reset clock');
+    check(
+      routeGaps([1, 1], {
+        path: [
+          [1, 2],
+          [4, 2],
+        ],
+        p: [4, 3],
+      }).length === 2,
+      'unverified connectors',
+    );
+    S.start = world(0.83, 0.56);
+    S.side = 'none';
+    const room = spots.findIndex((s) => s.kind === 'lock' && uv(s.p)[0] < 0.42);
+    action('room:' + room);
+    await waitFor(() => plan.order[0]?.path?.length);
+    const road = plan.order[0]?.path?.map(uv);
+    check(
+      road?.some(([u, v], i) => i && road[i - 1][0] > 0.717 && u <= 0.717 && v > 0.46 && v < 0.64),
+      'Customs bridge',
+    );
+    S.start = null;
+    S.side = 'pmc';
+    action('room:' + room);
     for (const loc of cat.maps) {
       switchMap(loc.id);
       check(await waitFor(() => Array.isArray(approaches) && base.naturalWidth), 'terrain ' + loc.id);
@@ -248,6 +279,15 @@ if (location.search === '?mode=0') {
     action('view3d');
     action('layer:heat');
     await snap('miniRaid', true);
+    const ask = window.confirm;
+    window.confirm = () => true;
+    action('new');
+    check(!raid.end && raid.left === null, 'new raid clears timer');
+    action('clock');
+    action('timer:start');
+    switchMap('woods');
+    check(!raid.end && raid.left === null, 'map switch clears timer');
+    window.confirm = ask;
     post('test', { checks, errors, complete: true });
   })()
     .catch((e) => check(false, e.stack))

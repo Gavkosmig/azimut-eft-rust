@@ -559,11 +559,13 @@ impl Catalog {
                 if let Some(grid) = grid {
                     g.path = grid.route(map, from, to);
                 }
-                g.leg = if g.path.is_empty() {
-                    dist(from, to)
-                } else {
-                    g.path.windows(2).map(|p| dist(p[0], p[1])).sum()
-                };
+                // Include the unverified straight connectors in the distance estimate.
+                let mut last = from;
+                for &point in &g.path {
+                    g.leg += dist(last, point);
+                    last = point;
+                }
+                g.leg += dist(last, to);
                 length += g.leg;
                 cursor = g.p;
             }

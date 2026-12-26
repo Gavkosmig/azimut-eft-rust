@@ -205,6 +205,13 @@ function applyFloor(centre = false) {
   }
   attempt(0);
 }
+function routeGaps(from, o) {
+  if (!o.path?.length) return [[from, o.p]];
+  return [
+    [from, o.path[0]],
+    [o.path[o.path.length - 1], o.p],
+  ].filter(([p, q]) => p && q && Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.001);
+}
 function path(ps, col, width, dash = []) {
   if (!ps.length) return;
   g.beginPath();
@@ -441,10 +448,14 @@ function paint() {
     let from = origin;
     for (const o of order) {
       if (!o.p) continue;
-      const routed = S.roads && o.path?.length,
-        line = routed ? o.path : [from, o.p];
-      path(line, '#101610bf', 5);
-      path(line, S.roads && !routed ? colors.lock : colors.goal, 2.5, routed ? [] : [9, 5]);
+      if (S.roads && o.path?.length) {
+        path(o.path, '#101610bf', 5);
+        path(o.path, colors.goal, 2.5);
+      }
+      for (const gap of S.roads ? routeGaps(from, o) : [[from, o.p]]) {
+        path(gap, '#101610bf', 5);
+        path(gap, S.roads ? colors.lock : colors.goal, 2.5, [9, 5]);
+      }
       from = o.p;
     }
   }

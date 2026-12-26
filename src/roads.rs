@@ -23,7 +23,8 @@ impl Grid {
             cost: cells.bytes().map(|b| b - b'0').collect(),
         })
     }
-    fn nearest(&self, map: &Map, p: Pt) -> Option<usize> {
+    // Return the cell and whether it actually contains the requested point.
+    fn nearest(&self, map: &Map, p: Pt) -> Option<(usize, bool)> {
         let [u, v] = map.pos(p);
         if ![u, v].iter().all(|c| (0.0..=1.0).contains(c)) {
             return None;
@@ -45,7 +46,7 @@ impl Grid {
                 break;
             }
         }
-        best.map(|(_, k)| k)
+        best.map(|(distance, k)| (k, distance == 0))
     }
     fn world(&self, map: &Map, i: usize) -> Pt {
         let (mut u, mut v) = (
@@ -127,22 +128,33 @@ impl Grid {
         points
     }
     pub fn route(&self, map: &Map, from: Pt, to: Pt) -> Vec<Pt> {
-        let (Some(a), Some(b)) = (self.nearest(map, from), self.nearest(map, to)) else {
+        let (Some((a, at_start)), Some((b, at_end))) =
+            (self.nearest(map, from), self.nearest(map, to))
+        else {
             return vec![];
         };
         if a == b {
-            return vec![from, to];
+            return if at_start && at_end {
+                vec![from, to]
+            } else {
+                vec![]
+            };
         }
         let tree = self.search(&[b], Some(a));
         let mut pts = self.trace(map, &tree, a, self.cost.len());
-        if !pts.is_empty() {
+        if !pts.is_empty() && at_start {
             pts.insert(0, from);
+        }
+        if !pts.is_empty() && at_end {
             pts.push(to);
         }
         pts
     }
     pub fn directions(&self, map: &Map, starts: &[Pt], hubs: &[Pt]) -> Vec<Vec<Pt>> {
-        let roots: Vec<_> = hubs.iter().filter_map(|&p| self.nearest(map, p)).collect();
+        let roots: Vec<_> = hubs
+            .iter()
+            .filter_map(|&p| self.nearest(map, p).map(|v| v.0))
+            .collect();
         if roots.is_empty() || starts.is_empty() {
             return vec![];
         }
@@ -150,7 +162,7 @@ impl Grid {
         starts
             .iter()
             .filter_map(|&p| self.nearest(map, p))
-            .map(|start| self.trace(map, &tree, start, self.w.min(self.h) / 3))
+            .map(|(start, _)| self.trace(map, &tree, start, self.w.min(self.h) / 3))
             .filter(|p| p.len() > 1)
             .collect()
     }
@@ -176,6 +188,15 @@ mod tests {
             .any(|s| s[0][1] == 2.5 && s[1][1] == 2.5 && s[0][0] < 2.5 && s[1][0] > 2.5));
         let blocked = Grid::new(&map(), 2, 2, "1001").unwrap();
         assert!(blocked.route(&map(), [1., 1.], [4., 4.]).is_empty());
+    }
+    #[test]
+    fn blocked_endpoints_are_not_part_of_the_confirmed_route() {
+        let grid = Grid::new(&map(), 5, 5, "1000000000000000000000000").unwrap();
+        assert!(grid.route(&map(), [0.5, 0.5], [4.5, 4.5]).is_empty());
+        let grid = Grid::new(&map(), 5, 5, "1111100000000000000000000").unwrap();
+        let road = grid.route(&map(), [0.5, 2.5], [4.5, 4.5]);
+        assert_eq!(road.first(), Some(&[0.5, 0.5]));
+        assert_eq!(road.last(), Some(&[4.5, 0.5]));
     }
     #[test]
     fn prefer_road_to_direct_line_and_rotate() {

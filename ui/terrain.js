@@ -73,6 +73,7 @@ function buildings(image) {
   }
   // Ignore single-pixel linework, then light south and east faces separately.
   for (let j = w; j < heights.length - w; j++) {
+    if (j % w === 0 || j % w === w - 1) continue;
     if (!heights[j]) {
       heights[j] = Math.max(
         Math.min(heights[j - 1], heights[j + 1]),
@@ -85,18 +86,24 @@ function buildings(image) {
   for (let j = w; j < heights.length - w; j++) {
     const z = heights[j];
     if (!z) continue;
-    const east = heights[j + 1] < z,
+    const x = j % w,
+      right = x === w - 1 ? 0 : heights[j + 1];
+    const east = right < z,
       south = heights[j + w] < z;
-    const rim = south || east || heights[j - 1] < z || heights[j - w] < z;
+    const rim = south || east || !x || heights[j - 1] < z || heights[j - w] < z;
     if (east || south) {
-      for (let d = Math.min(heights[j + 1], heights[j + w]); d < z; d++) {
-        const i = j - d * w - Math.round(d * 0.34);
+      for (let d = Math.min(right, heights[j + w]); d < z; d++) {
+        const shift = Math.round(d * 0.34);
+        if (shift > x) break;
+        const i = j - d * w - shift;
         if (i >= 0)
           pixels[i] =
             d === 0 ? 0xff171c19 : (z - d) % 8 === 1 ? 0xff303733 : south ? 0xff53594f : 0xff38433c;
       }
     }
-    const top = j - z * w - Math.round(z * 0.34);
+    const shift = Math.round(z * 0.34);
+    if (shift > x) continue;
+    const top = j - z * w - shift;
     if (top >= 0) pixels[top] = rim ? 0xffa5b3ab : z === rise ? 0xff68756f : 0xff7c877d;
   }
   ctx.putImageData(out, 0, 0);

@@ -333,7 +333,7 @@ function save() {
 }
 function update() {
   if (!m || mini) return;
-  if (!$('#minutes')) popup();
+  if (!$('#float [data-a^="timer:"]')) popup();
   save();
   requestPlan();
 }
@@ -474,7 +474,11 @@ function panel() {
       '<div class="spaced">' +
       body +
       '</div>';
-    if (start && S.roads && order.some((o) => o.p && !o.path))
+    if (
+      start &&
+      S.roads &&
+      order.some((o, i) => o.p && routeGaps(i ? order[i - 1].p : fix()?.p || S.start, o).length)
+    )
       body += '<p class="hint">Оранжевый пунктир — путь не найден, показано направление по прямой.</p>';
     if (order.length)
       body +=
