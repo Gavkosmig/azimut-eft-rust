@@ -811,8 +811,7 @@ function pageAction(k, v) {
       replaying = true;
       openPage('map');
       resetView();
-      hud();
-      header();
+      redraw();
       return;
     }
     case 'playerHalo':
@@ -924,6 +923,11 @@ document.addEventListener('change', (e) => {
   if (el.id === 'exit') {
     S.exit = el.value;
     update();
+  }
+  if (el.id === 'pace' || el.id === 'reserve') {
+    S[el.id] = Number(el.value);
+    save();
+    redraw();
   }
   if (el.dataset.part) {
     S.choices[el.dataset.part] = el.value;

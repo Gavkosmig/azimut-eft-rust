@@ -1,5 +1,5 @@
 'use strict';
-// A single static triangle buffer and four bounded textures, created on demand.
+// One static triangle buffer, four map textures and a small screen-space visibility mask.
 // Depth is in camera space. The HUD uses the matching projection in map.js.
 const vertexSource = `#version 300 es
 layout(location=0) in vec4 vertex;
@@ -22,6 +22,8 @@ precision highp float;
 in vec3 local;
 flat in int kind;
 uniform sampler2D planTex, shadeTex, layerTex, heatTex;
+uniform sampler2D clearMask;
+uniform vec2 pixels;
 uniform vec4 planBox, layerBox;
 uniform vec2 size;
 uniform bool interior, heat;
@@ -74,7 +76,12 @@ void main(){
    vec4 h=texture(heatTex,local.xy/size);
    c=mix(c,h.rgb,h.a);
  }
- pixel=vec4(c,1.);
+ float alpha=1.;
+ if(kind>0 && kind<6){
+   vec2 st=gl_FragCoord.xy/pixels;
+   alpha-=.82*texture(clearMask,vec2(st.x,1.-st.y)).a;
+ }
+ pixel=vec4(c,alpha);
 }`;
 let scene = null,
   gl = null,
@@ -118,6 +125,8 @@ function graphics() {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
   gl.useProgram(p);
   gl.enable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   gl.enableVertexAttribArray(0);
   program = {};
   for (const name of [
@@ -125,6 +134,8 @@ function graphics() {
     'shadeTex',
     'layerTex',
     'heatTex',
+    'clearMask',
+    'pixels',
     'planBox',
     'layerBox',
     'size',
@@ -208,6 +219,37 @@ function buildScene() {
   gl.uniform1i(program.interior, !!scene.floor);
   if (gl.getError() !== gl.NO_ERROR) throw Error('GPU upload');
 }
+function visibilityMask(a, player, route) {
+  // The mesh starts with the ground. Fade only the overlapping roof and wall pixels.
+  const scale = Math.min(1, (mini ? 160 : 320) / Math.max(a.W,a.H));
+  const w = Math.max(1,Math.round(a.W*scale)), h = Math.max(1,Math.round(a.H*scale));
+  if (scene.mask?.canvas.width !== w || scene.mask.canvas.height !== h) scene.mask = surface(w,h);
+  const ctx = scene.mask;
+  ctx.setTransform(w/a.W,0,0,h/a.H,0,0);
+  ctx.clearRect(0,0,a.W,a.H);
+  ctx.lineJoin = ctx.lineCap = 'round';
+  if (route?.length) {
+    ctx.beginPath();
+    ctx.moveTo(...screen(player || S.start, a));
+    for (const o of route) {
+      if (!o.p) continue;
+      if (S.roads && o.path) for (const p of o.path) ctx.lineTo(...screen(p,a));
+      if (o.stairs) ctx.lineTo(...screen(o.stairs.p,a));
+      ctx.lineTo(...screen(o.p,a));
+    }
+    ctx.lineWidth = mini ? 22 : 32;
+    ctx.stroke();
+  }
+  if (player) {
+    const [x,y] = screen(player,a), radius = mini ? 56 : 88;
+    const fade = ctx.createRadialGradient(x,y,radius*.48,x,y,radius);
+    fade.addColorStop(0,'black');
+    fade.addColorStop(1,'transparent');
+    ctx.fillStyle = fade;
+    ctx.fillRect(x-radius,y-radius,2*radius,2*radius);
+  }
+  return ctx.canvas;
+}
 function renderScene(a, heat) {
   if (!scene || scene.base !== base || scene.floor !== floorImage?.image) buildScene();
   const view = gl.canvas;
@@ -220,8 +262,18 @@ function renderScene(a, heat) {
     view.width = w;
     view.height = h;
   }
-  const key = [w, h, a.W, a.H, a.shift, a.cx, a.cy, a.k, a.cs, a.sn, a.pitch, !!heat].join('/');
-  if (scene.key === key && scene.heat === heat) return;
+  const player = S.clearView && inMap(fix()?.p) ? fix().p : null;
+  const route = S.clearView && !replaying && (player || S.start) && S.layers.includes('route') ? plan.order : null;
+  const key = [w, h, a.W, a.H, a.shift, a.cx, a.cy, a.k, a.cs, a.sn, a.pitch, !!heat,
+    player, route ? S.start : null, S.roads].join('/');
+  if (scene.key === key && scene.heat === heat && scene.route === route) return;
+  scene.route = route;
+  const clear = !!(player || route?.length);
+  if (clear || scene.clear !== clear) {
+    uploadTexture(4, 'clearMask', clear ? visibilityMask(a,player,route) : null, 320);
+    scene.clear = clear;
+  }
+  gl.uniform2f(program.pixels,w,h);
   if (!scene.textures[3] || scene.heat !== heat) {
     uploadTexture(3, 'heatTex', heat, 1024);
     scene.heat = heat;

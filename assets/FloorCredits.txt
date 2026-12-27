@@ -3,3 +3,8 @@ Source: https://github.com/the-hideout/tarkov-dev-svg-maps
 Floor identifiers: https://github.com/the-hideout/tarkov-dev/blob/main/src/data/maps.json
 Adaptation: individual SVG floor groups rasterized and cropped with their original map offsets retained.
 CC BY-NC-SA 4.0. See the embedded LICENSE.md for license terms.
+Stair and escalator reference points in src/stairs.txt are a best-effort adaptation
+of the same plans (paired stair markings and Interchange ramp groups) under the same license.
+Floor estimates in src/destinations.txt match bundled objectives and locks by position
+to heights from https://json.tarkov.dev/regular/tasks and https://json.tarkov.dev/regular/maps
+and apply the local elevation zones. Level 0 means basement, bunker or parking.

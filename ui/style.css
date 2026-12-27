@@ -464,6 +464,20 @@ body.mini .countdown {
   pointer-events: none;
 }
 #minutes { width: 85px; }
+#evac {
+  border-left: 1px solid #ffffff36;
+  padding-left: 8px;
+  font: 600 12px 'Segoe UI';
+  letter-spacing: 0;
+}
+#pace, #reserve { width: 175px; }
+.floorHint { color: #92d8ff; }
+body.mini .countdown:has(#evac:not([hidden])) {
+  right: 50%;
+  transform: translateX(50%);
+  white-space: nowrap;
+}
+body.mini #evac { font-size: 11px; }
 .zoom {
   right: 18px;
   bottom: 67px;

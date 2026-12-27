@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.4.3', auto: true },
+  updates = { state: 'idle', current: '1.5.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -188,7 +188,7 @@ function hud() {
     ib('zoomIn', 'plus', 'Приблизить') +
     (mini ? '' : '<span id="pct" class="mono"></span>') +
     ib('zoomOut', 'minus', 'Отдалить') +
-    ib('follow', 'focus', 'К отряду') +
+    ib('follow', 'focus', S.edgePeers ? 'К игроку' : 'К отряду') +
     (mini ? '' : ib('fit', 'expand', 'Вся карта')) +
     '</div>';
   let f = fix();
@@ -330,11 +330,12 @@ function redraw() {
         S,
         raid,
         approaches: S.layers.includes('heat') ? approaches : null,
-        track: track.slice(-400),
+        track: replaying ? track.slice(Math.max(0, frame - 399), frame + 1) : track.slice(-400),
+        replaying,
         members,
         autoLayers,
         visible,
-        plan: { order: plan.order },
+        plan: { order: plan.order, evac: replaying ? null : plan.evac },
       },
     });
   }
@@ -345,7 +346,7 @@ function save() {
 }
 function update() {
   if (!m || mini) return;
-  if (!$('#float [data-a^="timer:"], #playerOffset:focus')) popup();
+  if (!$('#float [data-a^="timer:"], #playerOffset:focus, #float [data-a^="destination:"]')) popup();
   save();
   requestPlan();
 }
@@ -362,6 +363,8 @@ function requestPlan() {
       visited: S.visited,
       start: S.start,
       origin: !replaying && inMap(f?.p) ? f.p : S.start,
+      level: playerLevel(),
+      floorChoices: S.floorChoices,
       exit: S.exit,
       side: S.side,
     },
@@ -380,6 +383,7 @@ function switchMap(id) {
     S.map = id;
     raid = { end: 0, left: null };
     S.floor = 'auto';
+    S.floorChoices = {};
     S.start = null;
     S.exit = '';
     S.visited = [];
@@ -453,6 +457,30 @@ function roomList() {
         Number(!!b.extra) - Number(!!a.extra),
     );
 }
+const levels = ['Underground_Level', 'First_Floor', 'Second_Floor', 'Third_Floor', 'Fourth_Floor', 'Fifth_Floor'];
+function playerLevel() {
+  const f = fix();
+  if (!f || replaying || !inMap(f.p)) return 1;
+  const key = S.floor === 'auto' ? floorImage?.key : autoLayers[0];
+  if (key === 'Basement' || key === 'Bunkers') return 0;
+  if (key && levels.includes(key)) return levels.indexOf(key);
+  if (m.id === 'interchange' && f.y < 25 && f.p[0] > -222 && f.p[0] < 120 && f.p[1] > -327 && f.p[1] < 218) return 0;
+  return 1;
+}
+function levelName(n) {
+  return n ? n + ' этаж' : m.id === 'interchange' ? 'Паркинг' : 'Подземный уровень';
+}
+function stairText(s) {
+  return (s.to > s.from ? '↑ ' : '↓ ') + (m.id === 'interchange' ? 'Эскалатор' : 'Лестница') + ' · ' + levelName(s.to);
+}
+function nextFloor(o) {
+  if (!o?.p || !layers.length || o.kind === 'exit') return '';
+  const note = o.stairs ? stairText(o.stairs) + ' · ' + Math.round(Math.hypot(
+    o.stairs.p[0] - (fix()?.p || S.start)[0], o.stairs.p[1] - (fix()?.p || S.start)[1])) + ' м'
+    : o.floor == null ? 'Указать этаж цели'
+    : levelName(o.floor) + (o.floor !== playerLevel() ? ' · переход не размечен' : ' · на вашем этаже');
+  return btn('chooseLevel', note + icon('down', 14), 'wide outlined spaced floorHint', 'Этаж первой цели');
+}
 function panel() {
   if (mini || !m) return;
   let prev = $('#panel .scroll')?.scrollTop || 0;
@@ -485,7 +513,7 @@ function panel() {
       tabs('routing', { roads: 'По дорогам', direct: 'По прямой' }, S.roads ? 'roads' : 'direct') +
       '<div class="spaced">' +
       body +
-      '</div>';
+      '</div>' + (start ? nextFloor(order[0]) : '');
     if (
       start &&
       S.roads &&
@@ -703,6 +731,7 @@ function layerMenu() {
   const camera = S.view3d
     ? cap('Камера 3D') +
       autoYawButton(true) +
+      btn('nav:clearView', tick(S.clearView) + 'Прозрачные здания', 'wide') +
       '<label class="pref">Ниже центра<input type="range" class="grow" id="playerOffset" min="0" max="20" value="' +
       S.playerOffset +
       '"' +
@@ -716,6 +745,8 @@ function layerMenu() {
     : '';
   popup(
     '<h3>Слои карты</h3>' +
+      btn('nav:autoZoom', tick(S.autoZoom) + 'Автомасштаб в зданиях', 'wide') +
+      btn('nav:edgePeers', tick(S.edgePeers) + 'Стрелки напарников по краям', 'wide') +
       camera +
       Object.entries(titles)
         .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) + v, 'wide'))
@@ -824,6 +855,34 @@ function action(a) {
     case 'layers':
       layerMenu();
       break;
+    case 'nav':
+      if (!['autoZoom', 'edgePeers', 'clearView'].includes(v)) break;
+      S[v] = !S[v];
+      if (v !== 'clearView') fitTeam();
+      save();
+      redraw();
+      layerMenu();
+      break;
+    case 'chooseLevel': {
+      const first = plan.order?.[0];
+      if (!first) break;
+      const options = new Set([1, ...layers.map(f => Math.max(0,levels.indexOf(f[1])))]);
+      if (m.id === 'interchange') options.add(0);
+      popup('<h3>Этаж цели</h3><p>' + esc(first.name) + '</p>' +
+        ['auto', ...[...options].sort()].map(n => btn('destination:' + n + ':' + first.id,
+          (n === 'auto' ? 'По данным карты' : levelName(n)) +
+          ((S.floorChoices[first.id] ?? 'auto') === n ? icon('check') : ''), 'wide')).join('') +
+        '<p class="hint">Переходы отмечены только на участках с известными лестницами.</p>');
+      break;
+    }
+    case 'destination': {
+      const id = v.slice(v.indexOf(':') + 1), floor = v.split(':')[0];
+      if (floor === 'auto') delete S.floorChoices[id];
+      else S.floorChoices[id] = +floor;
+      popup();
+      update();
+      break;
+    }
     case 'autoYaw': {
       const menuOpen = !!$('#float [data-a="autoYaw"]');
       if (S.autoYaw) S.yaw = cameraYaw();
@@ -997,6 +1056,8 @@ function action(a) {
         S.start = null;
         S.visited = [];
         S.exit = '';
+        autoLayers = [];
+        if (S.floor === 'auto') applyFloor();
         send('new');
         resetView();
         update();
@@ -1029,8 +1090,7 @@ function action(a) {
             replayTimer = null;
           } else frame++;
           fitTeam();
-          hud();
-          header();
+          redraw();
         }, 1100);
       }
       hud();
@@ -1091,6 +1151,12 @@ function receive(msg) {
         floor: 'auto',
         side: 'pmc',
         playerHalo: true,
+        autoZoom: true,
+        clearView: true,
+        edgePeers: true,
+        floorChoices: {},
+        pace: 2.5,
+        reserve: 2,
         roads: true,
         view3d: false,
         autoYaw: true,
@@ -1112,6 +1178,8 @@ function receive(msg) {
         ...msg.profile,
       };
       S.tilt = Math.min(68, Math.max(12, Number(S.tilt) || 50));
+      if (![1.5, 2.5, 4].includes(S.pace)) S.pace = 2.5;
+      if (![1, 2, 3, 5].includes(S.reserve)) S.reserve = 2;
       if (!Number.isInteger(S.playerOffset) || S.playerOffset < 0 || S.playerOffset > 20)
         S.playerOffset = 10;
       S.yaw = Number.isFinite(S.yaw) ? S.yaw % 360 : 0;
@@ -1149,7 +1217,8 @@ function receive(msg) {
         msg.S.autoYaw = S.autoYaw;
       }
       if (!msg.S.autoYaw || !msg.S.view3d || !msg.track.length) lookYaw = null;
-      ({ m, layers, S, track, members, autoLayers, visible, plan, raid } = msg);
+      ({ m, layers, S, track, members, autoLayers, visible, plan, raid, replaying } = msg);
+      if (replaying) frame = track.length - 1;
       if (sceneUnavailable) S.view3d = false;
       if (!S.view3d && scene) releaseScene();
       if (!same) {
@@ -1204,7 +1273,7 @@ function receive(msg) {
     }
     case 'peers':
       members = msg.members;
-      if (!preview) {
+      if (!preview && (!S.edgePeers || !inMap(fix()?.p))) {
         follow = true;
         fitTeam();
       }

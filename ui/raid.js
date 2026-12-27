@@ -1,5 +1,5 @@
 'use strict';
-// Only duration is a preference. Both windows count down to the same instant.
+// Both windows count down to the same instant. Travel time excludes optional stops.
 let raid = { end: 0, left: null };
 function remaining(now = Date.now()) {
   return raid.end ? Math.max(0, Math.ceil((raid.end - now) / 1000)) : (raid.left ?? S.minutes * 60);
@@ -7,13 +7,17 @@ function remaining(now = Date.now()) {
 function timeText(seconds) {
   return [Math.floor(seconds / 60), seconds % 60].map((n) => String(n).padStart(2, '0')).join(':');
 }
+function evacSeconds() {
+  const d = plan.evac?.distance;
+  return Number.isFinite(d) && !replaying ? Math.ceil(d / S.pace) + S.reserve * 60 : null;
+}
 function clockBadge() {
   if (mini && !raid.end && raid.left === null) return '';
   const content =
     icon(raid.left === null ? 'clock' : 'pause', 16) +
     '<span id="seconds">' +
     timeText(remaining()) +
-    '</span>';
+    '</span><span id="evac" hidden></span>';
   return (
     '<div class="glass countdown mono">' +
     (mini ? content : btn('clock', content, '', 'Таймер рейда')) +
@@ -37,9 +41,17 @@ function clockMenu() {
             : '') +
           btn('timer:reset', 'Сбросить', 'outlined wide') +
           '</div>') +
-      '<p class="hint">Сверьте время с игрой. Предупреждения за 5 минут и за минуту до конца.</p>',
+      cap('Эвакуация') +
+      '<label class="between">Темп<select id="pace">' +
+      [[1.5,'Осторожно'],[2.5,'Шагом'],[4,'Бегом']].map(([n,name]) =>
+        opt(n, name + ' · ' + n + ' м/с', S.pace === n)).join('') +
+      '</select></label><label class="between">Запас<select id="reserve">' +
+      [1,2,3,5].map(n => opt(n, n + ' мин', S.reserve === n)).join('') +
+      '</select></label><p class="hint" id="estimate"></p>' +
+      '<p class="hint">Сверьте время и доступность выхода в игре. Расчёт без остановок. Оповещения за 5 и 1 минуту сохраняются.</p>',
     true,
   );
+  tickClock();
 }
 function timerAction(v) {
   const now = Date.now();
@@ -55,21 +67,34 @@ function timerAction(v) {
   popup();
   redraw();
 }
-let lastTime;
+let lastTime, lastEnd, warnedExit;
 function tickClock() {
   const badge = $('#seconds');
   if (!badge) return;
   const t = remaining();
   badge.textContent = timeText(t);
   const dock = badge.closest('.countdown');
+  const need = evacSeconds(), out = $('#evac'), estimate = $('#estimate');
+  const due = !!raid.end && t > 0 && need !== null && t <= need;
+  out.hidden = need === null || (!raid.end && raid.left === null) || !t;
+  if (!out.hidden) out.textContent = due ? 'Пора на выход' : 'Выход ≈' + timeText(need);
+  if (estimate) estimate.textContent = need === null ? 'Для расчёта задайте старт и выберите доступный выход.' :
+    plan.evac.name + ' · ' + Math.round(plan.evac.distance) + ' м' +
+    (plan.evac.roads ? ' по маршруту' : plan.evac.partial ? ' с прямыми участками' : ' по прямой') +
+    ' · ≈' + timeText(need) + ' с запасом';
   dock.classList.toggle('running', !!raid.end);
-  dock.classList.toggle('urgent', !!raid.end && t <= 60);
+  dock.classList.toggle('urgent', due || !!raid.end && t <= 60);
   dock.classList.toggle('soon', !!raid.end && t > 60 && t <= 300);
-  if (raid.end && lastTime > t) {
+  if (!raid.end || need === null || t > need + 30) warnedExit = null;
+  if (due && warnedExit !== plan.evac.name) {
+    warnedExit = plan.evac.name;
+    toast('Пора на выход · ' + warnedExit + ' · ≈' + timeText(need) + ' с запасом');
+  } else if (raid.end && lastEnd === raid.end && lastTime > t) {
     if (!t) toast('Время рейда истекло');
     else if (t <= 60 && lastTime > 60) toast('До конца рейда меньше минуты');
     else if (t <= 300 && lastTime > 300) toast('До конца рейда 5 минут');
   }
   lastTime = t;
+  lastEnd = raid.end;
 }
 setInterval(tickClock, 500);

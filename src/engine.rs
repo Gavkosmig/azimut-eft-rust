@@ -104,6 +104,10 @@ pub struct Spot {
 #[derive(Default, Serialize)]
 pub struct Catalog {
     #[serde(skip)]
+    destinations: HashMap<&'static str, Vec<(Pt, u8)>>,
+    #[serde(skip)]
+    stairs: HashMap<&'static str, Vec<Stair>>,
+    #[serde(skip)]
     grid: Option<crate::roads::Grid>,
     pub maps: Vec<Map>,
     quests: Vec<Quest>,
@@ -230,6 +234,20 @@ impl Catalog {
         }
         d.floors = lines(include_str!("../assets/floors/floors.txt")).collect();
         d.zones = lines(include_str!("../assets/floors/zones.txt")).collect();
+        for f in lines(include_str!("destinations.txt")) {
+            d.destinations
+                .entry(f[0])
+                .or_default()
+                .push((xy(&f, 1), f[3].parse().unwrap()));
+        }
+        for f in lines(include_str!("stairs.txt")) {
+            d.stairs.entry(f[0]).or_default().push(Stair {
+                p: xy(&f, 1),
+                low: f[3].parse().unwrap(),
+                high: f[4].parse().unwrap(),
+                radius: num(f[5]),
+            });
+        }
         d
     }
     pub fn map(&self, id: &str) -> Option<&Map> {
@@ -301,6 +319,8 @@ impl Catalog {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Request {
+    level: Option<u8>,
+    floor_choices: HashMap<String, u8>,
     pub map: String,
     roads: bool,
     active: HashSet<String>,
@@ -315,6 +335,10 @@ pub struct Request {
 }
 #[derive(Serialize, Default)]
 struct Goal {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    floor: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stairs: Option<Transition>,
     id: String,
     name: String,
     text: String,
@@ -325,6 +349,27 @@ struct Goal {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     path: Vec<Pt>,
     needs: Vec<String>,
+}
+struct Stair {
+    p: Pt,
+    low: u8,
+    high: u8,
+    radius: f64,
+}
+#[derive(Serialize)]
+struct Transition {
+    p: Pt,
+    from: u8,
+    to: u8,
+}
+fn path_length(from: Pt, path: &[Pt], to: Pt) -> f64 {
+    let mut last = from;
+    let mut length = 0.;
+    for &point in path {
+        length += dist(last, point);
+        last = point;
+    }
+    length + dist(last, to)
 }
 #[derive(Serialize, Default)]
 struct Supply {
@@ -361,6 +406,45 @@ fn add(
 }
 
 impl Catalog {
+    // Restrict the search to the building at the elevated end of the leg.
+    // Basements and upper stories may require different stairwells.
+    fn transition(&self, map: &str, a: Pt, b: Pt, from: u8, goal: u8) -> Option<Transition> {
+        if from == goal {
+            return None;
+        }
+        let stairs = self.stairs.get(map)?;
+        let mut to = if from == 0 && goal > 1 || goal == 0 && from > 1 {
+            1
+        } else {
+            goal
+        };
+        let anchor = if from == 1 { b } else { a };
+        let find = |target: u8| {
+            stairs
+                .iter()
+                .filter(|s| {
+                    s.low <= from.min(target)
+                        && s.high >= from.max(target)
+                        && dist(s.p, anchor) <= s.radius
+                        && (map != "shoreline"
+                            || (s.p[0] < -252.) == (anchor[0] < -252.)
+                            || s.p[1] < -120.)
+                        && (from == 1 || target == 1 || dist(s.p, b) <= s.radius)
+                })
+                .min_by(|s, t| {
+                    let score = |p| dist(p, a) + dist(p, b) + 0.35 * dist(p, anchor);
+                    score(s.p).total_cmp(&score(t.p))
+                })
+        };
+        let s = find(to).or_else(|| {
+            if from == 1 {
+                return None;
+            }
+            to = 1;
+            find(1)
+        })?;
+        Some(Transition { p: s.p, from, to })
+    }
     pub fn plan(&self, r: &Request) -> Value {
         let Some(map) = self.map(&r.map) else {
             return Value::Null;
@@ -485,6 +569,7 @@ impl Catalog {
         }
         let mut order = vec![];
         let mut length = 0.;
+        let mut evac = Value::Null;
         let mut cursor = r.origin.or(r.start);
         if let Some(mut p) = cursor {
             while !pool.is_empty() {
@@ -554,18 +639,46 @@ impl Catalog {
                 }
             }
             let grid = self.grid.as_ref().filter(|g| r.roads && g.id == r.map);
-            for g in &mut order {
+            for (i, g) in order.iter_mut().enumerate() {
                 let (from, to) = (cursor.unwrap(), g.p.unwrap());
+                if g.kind != "exit" {
+                    g.floor = r
+                        .floor_choices
+                        .get(&g.id)
+                        .copied()
+                        .filter(|n| *n <= 5)
+                        .or_else(|| {
+                            self.destinations
+                                .get(r.map.as_str())?
+                                .iter()
+                                .find(|(p, _)| dist(*p, to) < 0.01)
+                                .map(|p| p.1)
+                        });
+                    if i == 0 {
+                        if let (Some(level), Some(goal)) = (r.level, g.floor) {
+                            g.stairs = self.transition(&r.map, from, to, level, goal);
+                        }
+                    }
+                }
+                let end = g.stairs.as_ref().map_or(to, |s| s.p);
                 if let Some(grid) = grid {
-                    g.path = grid.route(map, from, to);
+                    g.path = grid.route(map, from, end);
                 }
-                // Include the unverified straight connectors in the distance estimate.
-                let mut last = from;
-                for &point in &g.path {
-                    g.leg += dist(last, point);
-                    last = point;
+                g.leg = path_length(from, &g.path, end) + dist(end, to);
+                if g.kind == "exit" {
+                    if let Some(origin) = r.origin {
+                        let direct;
+                        let route = if i == 0 {
+                            &g.path
+                        } else {
+                            direct = grid.map_or_else(Vec::new, |grid| grid.route(map, origin, to));
+                            &direct
+                        };
+                        let covered = route.first() == Some(&origin) && route.last() == Some(&to);
+                        evac = json!({"distance":path_length(origin,route,to),
+                            "name":g.name,"roads":covered,"partial":!route.is_empty() && !covered});
+                    }
                 }
-                g.leg += dist(last, to);
                 length += g.leg;
                 cursor = g.p;
             }
@@ -576,7 +689,7 @@ impl Catalog {
         free.append(&mut targets);
         let mut ranked: Vec<_> = ranks.into_iter().collect();
         ranked.sort_by(|a, b| b.1.cmp(&a.1));
-        json!({"order":order,"free":free,"length":length,"items":items,"exits":exits,"group":spawn.map(|s|&s.name),"rank":ranked,"keys":keys})
+        json!({"order":order,"free":free,"length":length,"items":items,"exits":exits,"group":spawn.map(|s|&s.name),"rank":ranked,"keys":keys,"evac":evac})
     }
 }
 
@@ -651,6 +764,64 @@ mod tests {
             });
             assert_eq!(plan["order"], json!([]));
         }
+    }
+    #[test]
+    fn navigation() {
+        let d = Catalog::load();
+        let index = d.spots["customs"]
+            .iter()
+            .position(|s| s.name.ends_with("314"))
+            .unwrap();
+        let mut r: Request = serde_json::from_value(json!({
+            "map":"customs","rooms":[format!("customs/{index}")],"side":"scav",
+            "origin":[173.,153.],"level":1
+        }))
+        .unwrap();
+        let a = d.plan(&r);
+        assert_eq!(a["order"][0]["floor"], 3);
+        assert!(a["order"][0]["stairs"]["p"].is_array());
+        let exit = a["order"].as_array().unwrap().last().unwrap();
+        let p: Pt = serde_json::from_value(exit["p"].clone()).unwrap();
+        assert_eq!(a["evac"]["distance"], json!(dist(r.origin.unwrap(), p)));
+        assert!(a["evac"]["distance"].as_f64().unwrap() < a["length"].as_f64().unwrap());
+        r.side = "none".into();
+        r.level = Some(3);
+        let b = d.plan(&r);
+        assert!(b["evac"].is_null());
+        assert!(b["order"][0]["stairs"].is_null());
+        r.floor_choices.insert(format!("customs/{index}"), 1);
+        assert_eq!(d.plan(&r)["order"][0]["stairs"]["to"], 1);
+    }
+    #[test]
+    fn mapped_transitions() {
+        let d = Catalog::load();
+        for (map, list) in &d.stairs {
+            for s in list {
+                assert!(s.low < s.high && s.high <= 5 && s.radius > 0.);
+                assert!(d
+                    .map(map)
+                    .unwrap()
+                    .pos(s.p)
+                    .iter()
+                    .all(|v| (0.0..=1.0).contains(v)));
+            }
+        }
+        let ramp = d
+            .transition("interchange", [65., 77.], [67.53, 40.89], 0, 2)
+            .unwrap();
+        assert_eq!(ramp.to, 1);
+        assert_eq!(
+            d.transition("interchange", ramp.p, [67.53, 40.89], 1, 2)
+                .unwrap()
+                .to,
+            2
+        );
+        assert!(d
+            .transition("customs", [33., 42.], [35., 40.], 1, 3)
+            .is_none());
+        assert!(d
+            .transition("woods", [33., 42.], [35., 40.], 1, 3)
+            .is_none());
     }
     #[test]
     fn plan() {

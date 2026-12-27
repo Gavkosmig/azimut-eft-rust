@@ -171,10 +171,31 @@ function focus(p, z = 3) {
   target = { x, y, z };
   draw();
 }
+// A floor plan is the strongest signal. On maps without plans use the same roof
+// colours as the mesh, sampling the base image only once per new position.
+let roofSample;
+function indoors() {
+  const p = fix()?.p;
+  if (!S.autoZoom || S.floor !== 'auto' || !inMap(p)) return false;
+  if (floorImage) return true;
+  if (layers.length || !base?.naturalWidth) return false;
+  if (roofSample?.base === base && roofSample.x === p[0] && roofSample.z === p[1]) return roofSample.hit;
+  const size = mapSize(), box = mapRect(), [u,v] = uv(p);
+  const x = Math.floor((u*size.w-box.x)*base.width/box.w);
+  const y = Math.floor((v*size.h-box.y)*base.height/box.h);
+  const ctx = surface(1,1);
+  ctx.drawImage(base,x,y,1,1,0,0,1,1);
+  const [r,g,b] = ctx.getImageData(0,0,1,1).data;
+  const rgb = (r << 16) | (g << 8) | b;
+  const hit = rgb === 0x1a2632 || rgb === 0x1b2632 || (m.id === 'terminal' && rgb === 0x545b64);
+  roofSample = {base,x:p[0],z:p[1],hit};
+  return hit;
+}
 function fitTeam() {
   if (!follow) return;
   const me = fix()?.p;
-  const ps = [me, ...members.map((x) => x.fix?.p)].filter(inMap).map(uv);
+  const solo = S.edgePeers && inMap(me);
+  const ps = (solo ? [me] : [me, ...members.map((x) => x.fix?.p)]).filter(inMap).map(uv);
   if (!ps.length) {
     target.lead = 0;
     return;
@@ -193,6 +214,11 @@ function fitTeam() {
   const halfHeight = round ? halfWidth : 0.325 * a.H;
   // Fit-to-map scale depends on yaw. Keep metres per pixel stable when turning.
   let z = lockedZoom * followScale(a);
+  if (indoors()) {
+    // Measure the visible span in metres so a turn doesn't pulse the zoom.
+    const indoor = Math.min(a.W, a.H) / (mini ? 85 : 145) / a.k;
+    z = Math.max(z, Math.min(18 * followScale(a), Math.max(z * 1.65, indoor)));
+  }
   for (const [u, v] of ps) {
     const dx = (u - cx) * a.w,
       dy = (v - cy) * a.h,
@@ -222,7 +248,8 @@ function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
     y: target.y + dy * (1 - target.z / z),
     z,
   };
-  lockedZoom = z / followScale(geometry({ x: 0.5, y: 0.5, z: 1 }));
+  if (!indoors())
+    lockedZoom = z / followScale(geometry({ x: 0.5, y: 0.5, z: 1 }));
   draw();
 }
 function img(path, fn) {
@@ -238,6 +265,7 @@ function img(path, fn) {
 }
 function chooseMap() {
   lookYaw = null;
+  roofSample = null;
   m = cat.maps.find((x) => x.id === S.map) || cat.maps[0];
   spots = cat.spots[m.id] || [];
   layers = cat.floors.filter((f) => f[0] === m.id);
@@ -245,6 +273,7 @@ function chooseMap() {
   heatImage = approaches = null;
   base = img('maps/' + m.id + '.png', (image) => {
     if (!mini && image === base) prepareTerrain(image);
+    if (image === base && fix() && !layers.length) fitTeam();
   });
   cam = target = { x: 0.5, y: 0.5, z: 1 };
   floorImage = null;
@@ -267,6 +296,13 @@ const floorNames = {
 };
 let revision = 0;
 function applyFloor(centre = false) {
+  const prior = floorImage?.key;
+  function changed() {
+    if (prior !== floorImage?.key && follow) fitTeam();
+    if (!mini && S.floor === 'auto' && prior !== floorImage?.key && fix()) requestPlan();
+    hud();
+    draw();
+  }
   const v = ++revision,
     auto = S.floor === 'auto',
     names = auto ? autoLayers : [S.floor];
@@ -275,8 +311,7 @@ function applyFloor(centre = false) {
     if (!level) {
       if (n < names.length) return attempt(n + 1);
       floorImage = null;
-      draw();
-      hud();
+      changed();
       return;
     }
     let [, key, w, h, x, y, iw, ih] = level.map((s, i) => (i < 2 ? s : +s));
@@ -296,7 +331,7 @@ function applyFloor(centre = false) {
         if (ctx.getImageData(0, 0, 1, 1).data[3] < 16) return attempt(n + 1);
       }
       floorImage = { key, w, h, x, y, iw, ih, image };
-      hud();
+      changed();
       if (centre && !auto) {
         const a = geometry({ x: 0.5, y: 0.5, z: 1 });
         target = {
@@ -313,10 +348,11 @@ function applyFloor(centre = false) {
   attempt(0);
 }
 function routeGaps(from, o) {
-  if (!o.path?.length) return [[from, o.p]];
+  const end = o.stairs?.p || o.p;
+  if (!o.path?.length) return [[from, end]];
   return [
     [from, o.path[0]],
-    [o.path[o.path.length - 1], o.p],
+    [o.path[o.path.length - 1], end],
   ].filter(([p, q]) => p && q && Math.hypot(p[0] - q[0], p[1] - q[1]) > 0.001);
 }
 function path(ps, col, width, dash = []) {
@@ -423,6 +459,76 @@ function marker(o, a) {
     circle(0, 0, o.type === 'loot' ? 5 : 4, '#101615', c, 1.8);
   }
   g.restore();
+}
+function hudBounds() {
+  const c = canvas.getBoundingClientRect();
+  return Array.from(document.querySelectorAll('#hud > *'), el => {
+    const r = el.getBoundingClientRect();
+    return {left:r.left-c.left, top:r.top-c.top, right:r.right-c.left, bottom:r.bottom-c.top};
+  });
+}
+function peerEdge(p, a, round = mini && S.shape === 'round', boxes = hudBounds()) {
+  const [x, y] = screen(p, a);
+  const dx = x - a.W / 2, dy = y - a.H / 2;
+  const radius = Math.min(a.W, a.H) / 2;
+  const distance = Math.hypot(dx, dy);
+  if (!distance || radius < 42) return null;
+  if (round ? distance <= radius - 12 : Math.abs(dx) <= a.W/2 - 12 && Math.abs(dy) <= a.H/2 - 12) return null;
+  let k = round ? (radius - 23) / distance :
+    Math.min((a.W/2 - 22) / Math.abs(dx), (a.H/2 - 24) / Math.abs(dy));
+  // Keep the bearing on its ray while clearing timer, legend and camera controls.
+  for (let i=0; i<boxes.length; i++) {
+    const u = a.W/2 + dx*k, v = a.H/2 + dy*k;
+    const r = boxes.find(b=>u>b.left-14 && u<b.right+14 && v>b.top-14 && v<b.bottom+14);
+    if (!r) break;
+    const across = dx === 0 ? 0 : ((dx > 0 ? r.left-15 : r.right+15)-a.W/2)/dx;
+    const along = dy === 0 ? 0 : ((dy > 0 ? r.top-15 : r.bottom+15)-a.H/2)/dy;
+    k = Math.max(0, across, along);
+  }
+  return {x:a.W/2 + dx*k, y:a.H/2 + dy*k, angle:Math.atan2(dy,dx)};
+}
+function squad(a) {
+  const me = fix()?.p, arrows = [];
+  let boxes;
+  for (const peer of members) {
+    const p = peer.fix?.p;
+    if (!inMap(p)) continue;
+    const edge = S.edgePeers && inMap(me) && peerEdge(p, a, undefined, boxes ??= hudBounds());
+    if (!edge) player(peer.fix, '#' + peer.id, '#8bd3ff', a);
+    else arrows.push({...edge, id:peer.id, metres: Math.round(Math.hypot(p[0]-me[0],p[1]-me[1]))});
+  }
+  const labels = [];
+  for (const {x,y,angle,id,metres} of arrows) {
+    const c = '#8bd3ff';
+    g.save();
+    g.translate(x, y);
+    g.rotate(angle);
+    g.beginPath();
+    g.moveTo(11, 0);
+    g.lineTo(-7, 8);
+    g.lineTo(-4, 0);
+    g.lineTo(-7, -8);
+    g.closePath();
+    g.strokeStyle = '#0c1419';
+    g.lineWidth = 4;
+    g.stroke();
+    g.fillStyle = c;
+    g.fill();
+    g.restore();
+    const dx = Math.cos(angle), dy = Math.sin(angle);
+    const text = (id != null ? '#' + id + ' · ' : '') + metres + ' м';
+    g.font = '600 11px Segoe UI';
+    const half = g.measureText(text).width/2 + 9;
+    let gap = 25 + Math.abs(dx) * half;
+    for (let i=0;i<6;i++,gap+=22) {
+      const u = Math.max(half, Math.min(a.W-half, x-dx*gap)), v = y-dy*gap;
+      if (boxes.some(r=>u>r.left-half && u<r.right+half && v>r.top-12 && v<r.bottom+12)) continue;
+      if (labels.some(([l,t]) => Math.abs(u-l)<2*half && Math.abs(v-t)<21)) continue;
+      labels.push([u,v]);
+      label(u,v,text,c);
+      break;
+    }
+  }
 }
 function player(f, name, col, a, halo = true) {
   if (!f || !inMap(f.p)) return;
@@ -580,10 +686,11 @@ function paint(now) {
         path(o.path, '#101610bf', 5);
         path(o.path, colors.goal, 2.5);
       }
-      for (const gap of S.roads ? routeGaps(from, o) : [[from, o.p]]) {
+      for (const gap of S.roads ? routeGaps(from, o) : [[from, o.stairs?.p || o.p]]) {
         path(gap, '#101610bf', 5);
         path(gap, S.roads ? colors.lock : colors.goal, 2.5, [9, 5]);
       }
+      if (o.stairs) path([o.stairs.p, o.p], '#91d8ffbb', 2, [3, 5]);
       from = o.p;
     }
   }
@@ -599,7 +706,16 @@ function paint(now) {
     circle(x, y, 7, '#131612', colors.exit, 2);
     if (!mini) label(x, y - 20, 'Старт', colors.exit);
   }
-  for (let peer of members) player(peer.fix, '#' + peer.id, '#8bd3ff', a);
+  if (!replaying && S.layers.includes('route') && order[0]?.stairs) {
+    const s = order[0].stairs, [x, y] = screen(s.p, a);
+    circle(x, y, 10, '#0f171b', '#92d8ff', 2);
+    g.font = 'bold 16px Segoe UI';
+    g.fillStyle = '#111a20';
+    g.textAlign = 'center';
+    g.fillText(s.to > s.from ? '↑' : '↓', x, y+5);
+    label(x, y-26, stairText(s), '#92d8ff');
+  }
+  squad(a);
   player(fix(), 'Вы', colors.goal, a, S.playerHalo);
   if (preview) {
     const { points, index, quest } = preview;
@@ -782,6 +898,6 @@ canvas.onpointerup = (e) => {
   else if (o && !mini) inspect(o);
 };
 new ResizeObserver(() => {
-  if (m && canvas.clientWidth && canvas.clientHeight && S.view3d && S.autoYaw) fitTeam();
+  if (m && canvas.clientWidth && canvas.clientHeight && (S.autoZoom || S.view3d && S.autoYaw)) fitTeam();
   draw();
 }).observe(canvas);

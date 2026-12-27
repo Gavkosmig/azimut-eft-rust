@@ -17,6 +17,10 @@ if (location.search === '?mode=0') {
     for (let i = 0; i < 60 && !plan?.order; i++) await sleep(100);
     check(cat.quests.length === 506 && cat.maps.length === 10 && market === undefined, 'catalog');
     check(base.naturalWidth === 1600, 'map');
+    receive({event:'peers',members:[{id:1,fix:{p:world(0.2,0.2)}}]});
+    check(Math.abs(target.x-0.2)<0.001, 'follow peers before own position arrives');
+    receive({event:'peers',members:[]});
+    resetView();
     hasFolder = true;
     header();
     await snap('board');
@@ -104,6 +108,23 @@ if (location.search === '?mode=0') {
     $('#minutes').value = 12;
     action('timer:start');
     check(remaining() === 720 && !!raid.end, 'start countdown');
+    plan.evac = {distance: 500, name: 'Тест'};
+    check(typeof evacSeconds === 'function' && evacSeconds() === 320, 'walk plus two minute reserve');
+    plan.evac.distance = 1800;
+    replaying = true;
+    check(evacSeconds() === null, 'no departure in replay');
+    replaying = false;
+    tickClock();
+    check($('#evac').textContent === 'Пора на выход' && $('.countdown.urgent'), 'leave now with reserve');
+    action('clock');
+    $('#pace').value = '4';
+    $('#pace').dispatchEvent(new Event('change', { bubbles: true }));
+    check(evacSeconds() === 570 && !$('.countdown.urgent'), 'pace recalculates departure');
+    $('#pace').value = '2.5';
+    $('#pace').dispatchEvent(new Event('change', { bubbles: true }));
+    delete plan.evac;
+    tickClock();
+    check($('#evac').hidden && !$('.countdown.urgent'), 'no evac when exit unavailable');
     action('timer:pause');
     check(raid.left === 720 && !raid.end, 'pause clock');
     action('clock');
@@ -268,7 +289,44 @@ if (location.search === '?mode=0') {
     await sleep(1850);
     check(floorImage?.key === 'Third_Floor', 'auto floor by height and mask');
     check(scene?.floor === floorImage?.image && scene?.count > 6, 'cutaway floor');
+    check(target.z > lockedZoom * followScale(geometry()), 'auto zoom indoors');
+    check(!!program.clearMask && !!scene.mask, '3D route and player cutaway');
+    check(S.autoZoom && S.edgePeers && S.clearView, 'navigation defaults');
+    const indoorZoom = target.z;
+    action('nav:autoZoom');
+    check(target.z < indoorZoom, 'disable indoor zoom');
+    action('nav:autoZoom');
+    action('nav:clearView');
+    check(await waitFor(() => scene?.clear === false), 'disable transparent buildings');
+    action('nav:clearView');
+    popup();
     await snap('cutaway');
+    const suite = spots.findIndex(o => o.name.includes('222') && o.p[0] > -200);
+    S.active = [];
+    S.rooms = [m.id + '/' + suite];
+    S.side = 'scav';
+    update();
+    check(await waitFor(() => plan.order[0]?.stairs?.to === 2), 'resort third to second via same wing');
+    check(plan.order[0].stairs?.from === 3 && plan.order[0].stairs?.p[0] > -240, 'correct wing');
+    action('chooseLevel');
+    $('#float [data-a^="destination:3:"]').click();
+    check(await waitFor(() => plan.order[0]?.floor === 3 && !plan.order[0]?.stairs), 'same floor skips stairs');
+    action('chooseLevel');
+    $('#float [data-a^="destination:auto:"]').click();
+    check(await waitFor(() => plan.order[0]?.stairs?.to === 2), 'restore mapped floor');
+    action('clock');
+    $('#minutes').value = 4;
+    action('timer:start');
+    await snap('stairs');
+    await snap('stairsMini', true);
+    action('timer:reset');
+    const savedLayers = autoLayers;
+    autoLayers = [];
+    applyFloor();
+    check(!floorImage && target.z < indoorZoom, 'outdoors restores previous scale');
+    autoLayers = savedLayers;
+    S.rooms = [];
+    S.side = 'pmc';
     action('view3d');
     post('new');
     await sleep(420);
@@ -395,7 +453,7 @@ if (location.search === '?mode=0') {
       [0.08, 0.12],
       [0.92, 0.94],
       [0.9, 0.15],
-    ].map(([u, v]) => ({ fix: { p: world(u, v) } }));
+    ].map(([u, v], i) => ({ id:i+1, fix: { p: world(u, v) } }));
     action('layers');
     const changeOffset = (value) => {
       const slider = $('#playerOffset');
@@ -414,6 +472,17 @@ if (location.search === '?mode=0') {
     action('layers');
     check($('#playerOffset')?.value === '13', 'reopen camera settings');
     check(changeOffset(10), 'restore default offset');
+    popup();
+    check(members.every(p => typeof peerEdge === 'function' && peerEdge(p.fix.p, geometry(target))), 'edge bearings for remote peers');
+    check(!peerEdge(fix().p, geometry(target)), 'no arrow for visible players');
+    const south = peerEdge(point(canvas.clientWidth/2, canvas.clientHeight+30),geometry());
+    check(south?.y < canvas.clientHeight-68, 'south bearing above legend');
+    const bearing = peerEdge(members[0].fix.p, geometry(target), true);
+    check(Math.hypot(bearing.x-canvas.clientWidth/2, bearing.y-canvas.clientHeight/2) <=
+      Math.min(canvas.clientHeight,canvas.clientWidth)/2-22, 'round arrow remains inside circle');
+    await snap('arrowsMini', true);
+    await snap('arrows');
+    action('nav:edgePeers');
     popup();
     check(
       [0, 47, 90, 183, 270].every((angle) => {
@@ -434,6 +503,7 @@ if (location.search === '?mode=0') {
     zoom(0.8);
     check(target.z <= 0.3, 'zoom out never zooms in on a distant squad');
     members = oldMembers;
+    action('nav:edgePeers');
     lookYaw = facing;
     fitTeam();
     action('layers');
@@ -471,6 +541,19 @@ if (location.search === '?mode=0') {
     action('timer:start');
     switchMap('woods');
     check(!raid.end && raid.left === null, 'map switch clears timer');
+    await waitFor(() => base?.naturalWidth);
+    const woods = base;
+    const sample = surface(4,4);
+    sample.fillStyle = '#1a2632';
+    sample.fillRect(0,0,2,4);
+    base = sample.canvas;
+    Object.defineProperty(base, 'naturalWidth', { value:4 });
+    track = [{p:world(0.42,0.5)}];
+    check(indoors(), 'roof footprint without interior plan');
+    track = [{p:world(0.56,0.5)}];
+    check(!indoors(), 'leaving footprint clears zoom');
+    track = [];
+    base = woods;
     window.confirm = ask;
     post('test', { checks, errors, metrics, complete: true });
   })()
