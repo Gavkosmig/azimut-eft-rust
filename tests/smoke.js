@@ -55,6 +55,7 @@ if (location.search === '?mode=0') {
     }
     const originalMesh = scene.buffer;
     check(S.autoYaw && cameraYaw() === 0, 'automatic heading enabled, waiting for fix');
+    check(geometry().shift === 0, 'no forward offset before a heading');
     check(turnDelta(179, -179) === 2 && turnDelta(-179, 179) === -2, 'shortest turn across north');
     dragMap(2, 450, 280);
     check(!S.autoYaw && S.yaw > 35 && S.tilt > 55, 'right drag overrides automatic rotation');
@@ -356,6 +357,7 @@ if (location.search === '?mode=0') {
     await sleep(1800);
     check(fix()?.p[0] === 150 && fix()?.h > 1.5, 'screenshot and heading');
     check(geometry().sn === 0, '2D stays north up');
+    check(geometry().shift === 0, '2D remains centered');
     await snap('miniClean', true);
     action('playerHalo');
     await snap('mini', true);
@@ -375,6 +377,46 @@ if (location.search === '?mode=0') {
     await snap('miniRaid', true);
     check(Math.abs(facing - 90) < 0.001, 'Customs heading aligned');
     const recorded = fix();
+    const anchored = (a) => {
+      const [x, y] = screen(recorded.p, a);
+      return Math.abs(x - a.W / 2) < 0.5 && Math.abs(y - a.H * 0.6) < 0.5;
+    };
+    check(anchored(geometry()), 'player at 60 percent of the viewport');
+    const testPoint = point(327, 249);
+    check(Math.hypot(...screen(testPoint).map((v, i) => v - [327, 249][i])) < 0.001, 'offset picking');
+    const savedZoom = lockedZoom;
+    zoom(1.2, 327, 249);
+    const [zx, zy] = screen(testPoint, geometry(target));
+    check(Math.hypot(zx - 327, zy - 249) < 0.001, 'offset zoom under cursor');
+    lockedZoom = savedZoom;
+    resetView();
+    const oldMembers = members;
+    members = [
+      [0.08, 0.12],
+      [0.92, 0.94],
+      [0.9, 0.15],
+    ].map(([u, v]) => ({ fix: { p: world(u, v) } }));
+    check(
+      [0, 47, 90, 183, 270].every((angle) => {
+        lookYaw = angle;
+        fitTeam();
+        const a = geometry(target);
+        return (
+          anchored(a) &&
+          members.every((peer) => {
+            const [x, y] = screen(peer.fix.p, a);
+            return x > 0.13 * a.W && x < 0.87 * a.W && y > 0.16 * a.H && y < 0.84 * a.H;
+          })
+        );
+      }),
+      'squad visible in front and behind',
+    );
+    target.z = 0.3;
+    zoom(0.8);
+    check(target.z <= 0.3, 'zoom out never zooms in on a distant squad');
+    members = oldMembers;
+    lookYaw = facing;
+    fitTeam();
     track = [{ ...recorded, h: null }];
     draw();
     await sleep(100);
@@ -384,6 +426,7 @@ if (location.search === '?mode=0') {
     draw();
     await sleep(130);
     check(!S.autoYaw && cameraYaw() === facing, 'manual view ignores changed heading');
+    check(geometry().shift === 0, 'manual 3D returns to center');
     action('layers');
     $('#float [data-a="autoYaw"]').click();
     popup();
@@ -391,6 +434,7 @@ if (location.search === '?mode=0') {
       (await waitFor(() => lookYaw === headingYaw(fix()))) && Math.abs(geometry().k - scale) < 0.01,
       'resume automatic heading without zoom changes',
     );
+    check(anchored(geometry(target)), 'player stays below center after turning');
     track = live;
     const ask = window.confirm;
     window.confirm = () => true;

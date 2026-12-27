@@ -125,6 +125,7 @@ function geometry(c = cam, angle = cameraYaw()) {
   return {
     W,
     H,
+    shift: S.view3d && S.autoYaw ? H * (c.lead ?? 0) : 0,
     k,
     pitch,
     sin,
@@ -145,9 +146,10 @@ function screen(p, a = geometry()) {
     y = (v - a.cy) * a.h;
   const forward = x * a.sn + y * a.cs,
     depth = Math.max(0.04, 1 - (forward * a.sin) / a.focal);
-  return [a.W / 2 + (x * a.cs - y * a.sn) / depth, a.H / 2 + (forward * a.pitch) / depth];
+  return [a.W / 2 + (x * a.cs - y * a.sn) / depth, a.H / 2 + a.shift + (forward * a.pitch) / depth];
 }
 function groundOffset(x, y, a) {
+  y -= a.shift;
   const d = 1 / Math.max(0.05, 1 + (y * a.sin) / (a.pitch * a.focal));
   return [((x * a.cs + (y * a.sn) / a.pitch) * d) / a.w, (((y * a.cs) / a.pitch - x * a.sn) * d) / a.h];
 }
@@ -171,36 +173,54 @@ function focus(p, z = 3) {
 }
 function fitTeam() {
   if (!follow) return;
-  let ps = [fix()?.p, ...members.map((x) => x.fix?.p)].filter(inMap).map(uv);
-  if (!ps.length) return;
-  let x = ps.map((p) => p[0]),
+  const me = fix()?.p;
+  const ps = [me, ...members.map((x) => x.fix?.p)].filter(inMap).map(uv);
+  if (!ps.length) {
+    target.lead = 0;
+    return;
+  }
+  const x = ps.map((p) => p[0]),
     y = ps.map((p) => p[1]),
     a = geometry({ x: 0.5, y: 0.5, z: 1 });
-  const cx = (Math.min(...x) + Math.max(...x)) / 2,
-    cy = (Math.min(...y) + Math.max(...y)) / 2;
+  // In heading-up mode keep the player anchored while fitting the squad around them.
+  const lead = S.view3d && S.autoYaw && lookYaw !== null && inMap(me) ? 0.1 : 0;
+  const [cx, cy] = lead
+    ? ps[0]
+    : [(Math.min(...x) + Math.max(...x)) / 2, (Math.min(...y) + Math.max(...y)) / 2];
+  const round = mini && S.shape === 'round' && lead > 0;
+  const halfWidth = round ? 0.29 * Math.min(a.W, a.H) : 0.36 * a.W;
+  const halfHeight = round ? halfWidth : 0.325 * a.H;
   // Fit-to-map scale depends on yaw. Keep metres per pixel stable when turning.
   let z = lockedZoom * followScale(a);
   for (const [u, v] of ps) {
     const dx = (u - cx) * a.w,
       dy = (v - cy) * a.h,
       t = dx * a.sn + dy * a.cs;
+    const room = halfHeight - Math.sign(t) * lead * a.H;
     const footprint =
-      Math.max(Math.abs(dx * a.cs - dy * a.sn) / (0.36 * a.W), Math.abs(t * a.pitch) / (0.325 * a.H)) +
+      Math.max(Math.abs(dx * a.cs - dy * a.sn) / halfWidth, Math.abs(t * a.pitch) / room) +
       (t * a.sin) / a.focal;
     if (footprint > 0) z = Math.min(z, 1 / footprint);
   }
-  target = { x: cx, y: cy, z: Math.max(0.5, z) };
+  target = { x: cx, y: cy, z: Math.max(lead ? 0.05 : 0.5, z), lead };
   draw();
 }
 function followScale(a) {
   return S.view3d ? geometry({ x: 0.5, y: 0.5, z: 1 }, 0).k / a.k : 1;
 }
 function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
-  let a = geometry(target),
-    z = Math.min(18, Math.max(0.65, target.z * f));
+  // A distant squad can put the camera beyond the normal manual zoom limits.
+  const a = geometry(target),
+    z = Math.min(Math.max(18, target.z), Math.max(Math.min(0.65, target.z), target.z * f));
+  if (z === target.z) return;
   follow = false;
   const [dx, dy] = groundOffset(x - a.W / 2, y - a.H / 2, a);
-  target = { x: target.x + dx * (1 - target.z / z), y: target.y + dy * (1 - target.z / z), z };
+  target = {
+    ...target,
+    x: target.x + dx * (1 - target.z / z),
+    y: target.y + dy * (1 - target.z / z),
+    z,
+  };
   lockedZoom = z / followScale(geometry({ x: 0.5, y: 0.5, z: 1 }));
   draw();
 }
@@ -452,12 +472,14 @@ function paint(now) {
   lastPaint = now;
 
   let moving = turnCamera();
-  for (let k of ['x', 'y', 'z']) {
-    let d = target[k] - cam[k];
+  for (let k of ['x', 'y', 'z', 'lead']) {
+    const goal = target[k] ?? 0,
+      current = cam[k] ?? 0;
+    const d = goal - current;
     if (Math.abs(d) > 0.00008) {
-      cam[k] += d * (S.view3d ? 0.34 : 0.19);
+      cam[k] = current + d * (S.view3d ? 0.34 : 0.19);
       moving = true;
-    } else cam[k] = target[k];
+    } else cam[k] = goal;
   }
   const a = geometry(),
     { W, H } = a,
@@ -695,7 +717,7 @@ canvas.onpointermove = (e) => {
         const a = geometry(c),
           [startX, startY] = groundOffset(x - a.W / 2, y - a.H / 2, a),
           [endX, endY] = groundOffset(e.offsetX - a.W / 2, e.offsetY - a.H / 2, a);
-        target = { x: c.x + startX - endX, y: c.y + startY - endY, z: c.z };
+        target = { ...c, x: c.x + startX - endX, y: c.y + startY - endY };
       }
       cam = { ...target };
       draw();
@@ -758,4 +780,7 @@ canvas.onpointerup = (e) => {
   if (o?.cluster) focus(o.p, Math.max(3, cam.z * 2));
   else if (o && !mini) inspect(o);
 };
-new ResizeObserver(draw).observe(canvas);
+new ResizeObserver(() => {
+  if (m && canvas.clientWidth && canvas.clientHeight && S.view3d && S.autoYaw) fitTeam();
+  draw();
+}).observe(canvas);

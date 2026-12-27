@@ -4,7 +4,7 @@
 const vertexSource = `#version 300 es
 layout(location=0) in vec4 vertex;
 uniform vec4 camera, rotation;
-uniform vec2 viewport;
+uniform vec3 viewport;
 out vec3 local;
 flat out int kind;
 void main(){
@@ -15,7 +15,7 @@ void main(){
  float y=dot(p,rotation.yx);
  float z=local.z*camera.z;
  float d=1.-(y*rotation.w+z*rotation.z)/camera.w;
- gl_Position=vec4(2.*vec2(x,z*rotation.w-y*rotation.z)/viewport,d-.08,d);
+ gl_Position=vec4(2.*vec2(x,z*rotation.w-y*rotation.z-viewport.z*d)/viewport.xy,d-.08,d);
 }`;
 const fragmentSource = `#version 300 es
 precision highp float;
@@ -220,7 +220,7 @@ function renderScene(a, heat) {
     view.width = w;
     view.height = h;
   }
-  const key = [w, h, a.W, a.H, a.cx, a.cy, a.k, a.cs, a.sn, a.pitch, !!heat].join('/');
+  const key = [w, h, a.W, a.H, a.shift, a.cx, a.cy, a.k, a.cs, a.sn, a.pitch, !!heat].join('/');
   if (scene.key === key && scene.heat === heat) return;
   if (!scene.textures[3] || scene.heat !== heat) {
     uploadTexture(3, 'heatTex', heat, 1024);
@@ -229,7 +229,7 @@ function renderScene(a, heat) {
   gl.viewport(0, 0, w, h);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.uniform1i(program.heat, !!heat);
-  gl.uniform2f(program.viewport, a.W, a.H);
+  gl.uniform3f(program.viewport, a.W, a.H, a.shift);
   gl.uniform4f(program.camera, (a.cx * a.w) / a.k, (a.cy * a.h) / a.k, a.k, a.focal);
   gl.uniform4f(program.rotation, a.cs, a.sn, a.pitch, a.sin);
   gl.drawArrays(gl.TRIANGLES, 0, scene.count);

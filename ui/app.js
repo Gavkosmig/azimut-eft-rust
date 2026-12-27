@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.4.1', auto: true },
+  updates = { state: 'idle', current: '1.4.2', auto: true },
   tab = 'route',
   W = {},
   selected = '',
