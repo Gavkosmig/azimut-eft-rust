@@ -377,9 +377,9 @@ if (location.search === '?mode=0') {
     await snap('miniRaid', true);
     check(Math.abs(facing - 90) < 0.001, 'Customs heading aligned');
     const recorded = fix();
-    const anchored = (a) => {
+    const anchored = (a, fraction = 0.6) => {
       const [x, y] = screen(recorded.p, a);
-      return Math.abs(x - a.W / 2) < 0.5 && Math.abs(y - a.H * 0.6) < 0.5;
+      return Math.abs(x - a.W / 2) < 0.5 && Math.abs(y - a.H * fraction) < 0.5;
     };
     check(anchored(geometry()), 'player at 60 percent of the viewport');
     const testPoint = point(327, 249);
@@ -396,6 +396,25 @@ if (location.search === '?mode=0') {
       [0.92, 0.94],
       [0.9, 0.15],
     ].map(([u, v]) => ({ fix: { p: world(u, v) } }));
+    action('layers');
+    const changeOffset = (value) => {
+      const slider = $('#playerOffset');
+      if (!slider) return false;
+      slider.value = value;
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+      const applied = anchored(geometry(target), 0.5 + value / 100);
+      slider.dispatchEvent(new Event('change', { bubbles: true }));
+      return applied;
+    };
+    check($('#playerOffset')?.value === '10', 'existing profile uses 10 percent');
+    check(changeOffset(0), 'centered player even with squad');
+    check(changeOffset(20), 'lower player at maximum setting');
+    check(changeOffset(13), 'custom position preview');
+    popup();
+    action('layers');
+    check($('#playerOffset')?.value === '13', 'reopen camera settings');
+    check(changeOffset(10), 'restore default offset');
+    popup();
     check(
       [0, 47, 90, 183, 270].every((angle) => {
         lookYaw = angle;
@@ -417,6 +436,13 @@ if (location.search === '?mode=0') {
     members = oldMembers;
     lookYaw = facing;
     fitTeam();
+    action('layers');
+    changeOffset(20);
+    await snap('offset');
+    check(anchored(geometry(), 0.7), 'maximum offset on main map');
+    await snap('offsetMini', true);
+    changeOffset(10);
+    popup();
     track = [{ ...recorded, h: null }];
     draw();
     await sleep(100);
@@ -428,6 +454,7 @@ if (location.search === '?mode=0') {
     check(!S.autoYaw && cameraYaw() === facing, 'manual view ignores changed heading');
     check(geometry().shift === 0, 'manual 3D returns to center');
     action('layers');
+    check($('#playerOffset')?.disabled, 'slider inactive in manual 3D');
     $('#float [data-a="autoYaw"]').click();
     popup();
     check(

@@ -882,6 +882,11 @@ document.addEventListener(
 );
 document.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.id === 'playerOffset') {
+    el.nextElementSibling.textContent = el.value + '%';
+    previewOffset(el.valueAsNumber);
+    if (miniOpen) send('playerOffset', { value: S.playerOffset });
+  }
   if (el.id === 'query') {
     term = el.value;
     selected = '';
@@ -899,6 +904,10 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const el = e.target;
+  if (el.id === 'playerOffset') {
+    save();
+    redraw();
+  }
   if (el.id === 'shotKey' || el.id === 'shotSeconds') {
     send('shots', {
       value: {

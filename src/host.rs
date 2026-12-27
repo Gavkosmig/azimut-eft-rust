@@ -640,6 +640,11 @@ unsafe fn start() -> Result<()> {
                         post(&overlay, &current)
                     }
                 }
+                "playerOffset" if index == 0 && mini_ready => {
+                    if let Some(value @ 0..=20) = m["value"].as_u64() {
+                        post(&overlay, &json!({"event":"playerOffset","value":value}));
+                    }
+                }
                 "orbit" if index == 1 => {
                     if let (Some(yaw), Some(tilt)) = (m["yaw"].as_f64(), m["tilt"].as_f64()) {
                         post(

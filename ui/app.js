@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.4.2', auto: true },
+  updates = { state: 'idle', current: '1.4.3', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -345,7 +345,7 @@ function save() {
 }
 function update() {
   if (!m || mini) return;
-  if (!$('#float [data-a^="timer:"]')) popup();
+  if (!$('#float [data-a^="timer:"], #playerOffset:focus')) popup();
   save();
   requestPlan();
 }
@@ -692,20 +692,35 @@ function mapsMenu() {
         .join(''),
   );
 }
+function previewOffset(value) {
+  S.playerOffset = value;
+  if (S.view3d && S.autoYaw && inMap(fix()?.p)) {
+    follow = true;
+    fitTeam();
+  }
+}
 function layerMenu() {
+  const camera = S.view3d
+    ? cap('Камера 3D') +
+      autoYawButton(true) +
+      '<label class="pref">Ниже центра<input type="range" class="grow" id="playerOffset" min="0" max="20" value="' +
+      S.playerOffset +
+      '"' +
+      (S.autoYaw ? '' : ' disabled') +
+      '><b>' +
+      S.playerOffset +
+      '%</b></label>' +
+      '<div class="hint">0% — по центру. Чем больше значение, тем больше видно впереди.</div>' +
+      cap('Наклон · высота зданий условная') +
+      tabs('tilt', { 35: '35°', 50: '50°', 60: '60°' }, String(S.tilt))
+    : '';
   popup(
     '<h3>Слои карты</h3>' +
+      camera +
       Object.entries(titles)
         .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) + v, 'wide'))
         .join('') +
       '<div class="hint">Тёплые зоны — вероятные направления от спавнов, без данных о реальных игроках.</div>' +
-      (S.view3d
-        ? cap('Камера 3D') +
-          autoYawButton(true) +
-          '<div class="hint">Взгляд обновляется по снимкам EFT. Поворот зажатой ПКМ включает ручное управление.</div>' +
-          cap('Наклон · высота зданий условная') +
-          tabs('tilt', { 35: '35°', 50: '50°', 60: '60°' }, String(S.tilt))
-        : '') +
       cap('Режим выходов') +
       tabs('side', { pmc: 'ЧВК', scav: 'Дикий', none: 'Скрыть' }, S.side),
     true,
@@ -1097,6 +1112,8 @@ function receive(msg) {
         ...msg.profile,
       };
       S.tilt = Math.min(68, Math.max(12, Number(S.tilt) || 50));
+      if (!Number.isInteger(S.playerOffset) || S.playerOffset < 0 || S.playerOffset > 20)
+        S.playerOffset = 10;
       S.yaw = Number.isFinite(S.yaw) ? S.yaw % 360 : 0;
       chooseMap();
       header();
@@ -1107,6 +1124,9 @@ function receive(msg) {
       mapAwake = msg.active;
       if (mapAwake) draw();
       else releaseScene();
+      break;
+    case 'playerOffset':
+      previewOffset(msg.value);
       break;
     case 'orbit':
       if (!mini && S.view3d && !drag) {

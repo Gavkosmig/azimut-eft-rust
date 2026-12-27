@@ -183,11 +183,12 @@ function fitTeam() {
     y = ps.map((p) => p[1]),
     a = geometry({ x: 0.5, y: 0.5, z: 1 });
   // In heading-up mode keep the player anchored while fitting the squad around them.
-  const lead = S.view3d && S.autoYaw && lookYaw !== null && inMap(me) ? 0.1 : 0;
-  const [cx, cy] = lead
+  const anchored = S.view3d && S.autoYaw && lookYaw !== null && inMap(me);
+  const lead = anchored ? S.playerOffset / 100 : 0;
+  const [cx, cy] = anchored
     ? ps[0]
     : [(Math.min(...x) + Math.max(...x)) / 2, (Math.min(...y) + Math.max(...y)) / 2];
-  const round = mini && S.shape === 'round' && lead > 0;
+  const round = mini && S.shape === 'round' && anchored;
   const halfWidth = round ? 0.29 * Math.min(a.W, a.H) : 0.36 * a.W;
   const halfHeight = round ? halfWidth : 0.325 * a.H;
   // Fit-to-map scale depends on yaw. Keep metres per pixel stable when turning.
@@ -202,7 +203,7 @@ function fitTeam() {
       (t * a.sin) / a.focal;
     if (footprint > 0) z = Math.min(z, 1 / footprint);
   }
-  target = { x: cx, y: cy, z: Math.max(lead ? 0.05 : 0.5, z), lead };
+  target = { x: cx, y: cy, z: Math.max(anchored ? 0.05 : 0.5, z), lead };
   draw();
 }
 function followScale(a) {
