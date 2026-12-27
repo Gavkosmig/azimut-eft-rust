@@ -39,6 +39,43 @@ let selectedItem = '',
   drag,
   lockedZoom = 2.8;
 const fix = () => track[replaying ? frame : track.length - 1];
+// Keep the animated orientation out of the saved manual camera settings.
+let lookYaw = null;
+function cameraYaw() {
+  return S.autoYaw && lookYaw !== null ? lookYaw : S.yaw;
+}
+function ahead(f) {
+  return [f.p[0] + Math.sin(f.h), f.p[1] + Math.cos(f.h)];
+}
+function headingYaw(f) {
+  if (!Number.isFinite(f?.h) || !inMap(f.p)) return null;
+  // Use the same map transform as the player arrow, including Factory's 90° turn.
+  const [u, v] = uv(f.p),
+    [x, y] = uv(ahead(f)),
+    size = mapSize();
+  return (Math.atan2((u - x) * size.w, (v - y) * size.h) * 180) / Math.PI;
+}
+function turnDelta(from, to) {
+  return ((((to - from) % 360) + 540) % 360) - 180;
+}
+function turnCamera() {
+  if (!S.view3d || !S.autoYaw || !fix()) {
+    lookYaw = null;
+    return false;
+  }
+  if (drag) return false;
+  const goal = headingYaw(fix());
+  if (goal === null || goal === lookYaw) return false;
+  const yaw = cameraYaw(),
+    delta = turnDelta(yaw, goal);
+  const k = geometry().k;
+  lookYaw = Math.abs(delta) < 0.15 ? goal : yaw + delta * 0.4;
+  if (follow) {
+    cam.z *= k / geometry().k;
+    fitTeam();
+  }
+  return lookYaw !== goal;
+}
 function uv([x, z]) {
   const [l, t, r, b] = m.bounds,
     u = (x - l) / (r - l),
@@ -59,12 +96,12 @@ function mapSize() {
   return { w, h };
 }
 // Ground coordinates in metres. The same perspective transform is used in scene.js.
-function geometry(c = cam) {
+function geometry(c = cam, angle = cameraYaw()) {
   const size = mapSize(),
     W = canvas.clientWidth,
     H = canvas.clientHeight;
   const tilt = ((S.view3d ? S.tilt : 0) * Math.PI) / 180,
-    yaw = ((S.view3d ? S.yaw : 0) * Math.PI) / 180;
+    yaw = ((S.view3d ? angle : 0) * Math.PI) / 180;
   const pitch = Math.cos(tilt),
     sin = Math.sin(tilt),
     cs = Math.cos(yaw),
@@ -141,7 +178,8 @@ function fitTeam() {
     a = geometry({ x: 0.5, y: 0.5, z: 1 });
   const cx = (Math.min(...x) + Math.max(...x)) / 2,
     cy = (Math.min(...y) + Math.max(...y)) / 2;
-  let z = lockedZoom;
+  // Fit-to-map scale depends on yaw. Keep metres per pixel stable when turning.
+  let z = lockedZoom * followScale(a);
   for (const [u, v] of ps) {
     const dx = (u - cx) * a.w,
       dy = (v - cy) * a.h,
@@ -154,13 +192,16 @@ function fitTeam() {
   target = { x: cx, y: cy, z: Math.max(0.5, z) };
   draw();
 }
+function followScale(a) {
+  return S.view3d ? geometry({ x: 0.5, y: 0.5, z: 1 }, 0).k / a.k : 1;
+}
 function zoom(f, x = canvas.clientWidth / 2, y = canvas.clientHeight / 2) {
   let a = geometry(target),
     z = Math.min(18, Math.max(0.65, target.z * f));
   follow = false;
   const [dx, dy] = groundOffset(x - a.W / 2, y - a.H / 2, a);
   target = { x: target.x + dx * (1 - target.z / z), y: target.y + dy * (1 - target.z / z), z };
-  lockedZoom = z;
+  lockedZoom = z / followScale(geometry({ x: 0.5, y: 0.5, z: 1 }));
   draw();
 }
 function img(path, fn) {
@@ -175,6 +216,7 @@ function img(path, fn) {
   return i;
 }
 function chooseMap() {
+  lookYaw = null;
   m = cat.maps.find((x) => x.id === S.map) || cat.maps[0];
   spots = cat.spots[m.id] || [];
   layers = cat.floors.filter((f) => f[0] === m.id);
@@ -367,7 +409,7 @@ function player(f, name, col, a, halo = true) {
   g.save();
   g.translate(x, y);
   if (f.h != null) {
-    let [u, v] = screen([f.p[0] + Math.sin(f.h), f.p[1] + Math.cos(f.h)], a);
+    let [u, v] = screen(ahead(f), a);
     g.rotate(Math.atan2(v - y, u - x) + Math.PI / 2);
     let rad = g.createRadialGradient(0, 0, 2, 0, 0, 86);
     rad.addColorStop(0, col + '94');
@@ -409,7 +451,7 @@ function paint(now) {
   }
   lastPaint = now;
 
-  let moving = false;
+  let moving = turnCamera();
   for (let k of ['x', 'y', 'z']) {
     let d = target[k] - cam[k];
     if (Math.abs(d) > 0.00008) {
@@ -620,7 +662,7 @@ canvas.onpointerdown = (e) => {
     c: { ...cam },
     moved: false,
     orbit,
-    yaw: S.yaw,
+    yaw: cameraYaw(),
     tilt: S.tilt,
     k: geometry().k,
   };
@@ -640,7 +682,11 @@ canvas.onpointermove = (e) => {
     if (Math.hypot(dx, dy) > 3 || drag.moved) {
       drag.moved = true;
       if (drag.orbit) {
-        S.yaw = (drag.yaw + dx * 0.42 + 3600) % 360;
+        if (Math.abs(dx) > 3 || !S.autoYaw) {
+          S.autoYaw = false;
+          lookYaw = null;
+          S.yaw = (drag.yaw + dx * 0.42 + 3600) % 360;
+        }
         S.tilt = Math.min(68, Math.max(12, drag.tilt - dy * 0.27));
         const k = geometry({ x: c.x, y: c.y, z: 1 }).k;
         target = { ...c, z: Math.max(0.5, Math.min(18, drag.k / k)) };
@@ -675,7 +721,7 @@ canvas.onpointerleave = () => {
   draw();
 };
 function finishOrbit() {
-  if (mini) send('orbit', { yaw: S.yaw, tilt: S.tilt });
+  if (mini) send('orbit', { yaw: S.yaw, tilt: S.tilt, autoYaw: S.autoYaw });
   else {
     save();
     redraw();
@@ -684,12 +730,14 @@ function finishOrbit() {
 canvas.onpointercancel = () => {
   if (drag?.orbit) finishOrbit();
   drag = null;
+  draw();
 };
 canvas.onpointerup = (e) => {
   if (!drag) return;
   let click = !drag.moved,
     orbit = drag.orbit;
   drag = null;
+  draw();
   if (orbit) {
     if (click) resetView();
     else finishOrbit();

@@ -644,7 +644,8 @@ unsafe fn start() -> Result<()> {
                     if let (Some(yaw), Some(tilt)) = (m["yaw"].as_f64(), m["tilt"].as_f64()) {
                         post(
                             &board,
-                            &json!({"event":"orbit","yaw":yaw % 360.0,"tilt":tilt.clamp(12.,68.)}),
+                            &json!({"event":"orbit","yaw":yaw % 360.0,"tilt":tilt.clamp(12.,68.),
+                                "autoYaw":m["autoYaw"]==true}),
                         );
                     }
                 }

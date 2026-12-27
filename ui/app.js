@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.4.0', auto: true },
+  updates = { state: 'idle', current: '1.4.1', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -173,6 +173,12 @@ function popup(html = '', right = false) {
   f.className = right ? 'right' : '';
   f.innerHTML = html;
 }
+function autoYawButton(wide = false) {
+  const tip = S.autoYaw
+    ? 'Камера следует за взглядом по снимкам EFT. Нажмите, чтобы зафиксировать угол.'
+    : 'Поворачивать 3D-карту по направлению взгляда с каждого снимка EFT';
+  return btn('autoYaw', tick(S.autoYaw) + 'Автоповорот', wide ? 'wide' : S.autoYaw ? 'active' : '', tip);
+}
 function hud() {
   if (!m) return;
   canvas.classList.toggle('pick', picking);
@@ -189,7 +195,8 @@ function hud() {
   $('#hud').innerHTML =
     zooms +
     (S.view3d && !mini && !picking && !preview && !selectedItem && !replaying
-      ? '<div class="dock orbit"><span>Зажмите ПКМ для вращения</span>' +
+      ? '<div class="dock orbit">' +
+        autoYawButton() +
         btn('north', '↑ Север', '', 'Вернуть камеру на север') +
         '</div>'
       : '') +
@@ -693,7 +700,10 @@ function layerMenu() {
         .join('') +
       '<div class="hint">Тёплые зоны — вероятные направления от спавнов, без данных о реальных игроках.</div>' +
       (S.view3d
-        ? cap('Наклон · высота зданий условная') +
+        ? cap('Камера 3D') +
+          autoYawButton(true) +
+          '<div class="hint">Взгляд обновляется по снимкам EFT. Поворот зажатой ПКМ включает ручное управление.</div>' +
+          cap('Наклон · высота зданий условная') +
           tabs('tilt', { 35: '35°', 50: '50°', 60: '60°' }, String(S.tilt))
         : '') +
       cap('Режим выходов') +
@@ -799,7 +809,20 @@ function action(a) {
     case 'layers':
       layerMenu();
       break;
+    case 'autoYaw': {
+      const menuOpen = !!$('#float [data-a="autoYaw"]');
+      if (S.autoYaw) S.yaw = cameraYaw();
+      S.autoYaw = !S.autoYaw;
+      lookYaw = null;
+      fitTeam();
+      save();
+      redraw();
+      if (menuOpen) layerMenu();
+      break;
+    }
     case 'north':
+      S.autoYaw = false;
+      lookYaw = null;
       S.yaw = 0;
       fitTeam();
       save();
@@ -809,6 +832,7 @@ function action(a) {
       popup();
       if (sceneUnavailable) return toast('Аппаратное 3D недоступно. Проверьте ускорение WebView2.');
       S.view3d = !S.view3d;
+      lookYaw = null;
       if (!S.view3d) releaseScene();
       fitTeam();
       save();
@@ -954,6 +978,7 @@ function action(a) {
         raid = { end: 0, left: null };
         preview = null;
         track = [];
+        lookYaw = null;
         S.start = null;
         S.visited = [];
         S.exit = '';
@@ -1053,6 +1078,7 @@ function receive(msg) {
         playerHalo: true,
         roads: true,
         view3d: false,
+        autoYaw: true,
         tilt: 50,
         yaw: 0,
         minutes: 40,
@@ -1084,6 +1110,8 @@ function receive(msg) {
       break;
     case 'orbit':
       if (!mini && S.view3d && !drag) {
+        S.autoYaw = msg.autoYaw;
+        if (!S.autoYaw) lookYaw = null;
         S.yaw = msg.yaw;
         S.tilt = msg.tilt;
         fitTeam();
@@ -1098,7 +1126,9 @@ function receive(msg) {
       if (drag?.orbit && same) {
         msg.S.tilt = S.tilt;
         msg.S.yaw = S.yaw;
+        msg.S.autoYaw = S.autoYaw;
       }
+      if (!msg.S.autoYaw || !msg.S.view3d || !msg.track.length) lookYaw = null;
       ({ m, layers, S, track, members, autoLayers, visible, plan, raid } = msg);
       if (sceneUnavailable) S.view3d = false;
       if (!S.view3d && scene) releaseScene();

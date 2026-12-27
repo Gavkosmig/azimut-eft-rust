@@ -54,8 +54,10 @@ if (location.search === '?mode=0') {
       canvas.onpointerup({ offsetX: x, offsetY: y });
     }
     const originalMesh = scene.buffer;
+    check(S.autoYaw && cameraYaw() === 0, 'automatic heading enabled, waiting for fix');
+    check(turnDelta(179, -179) === 2 && turnDelta(-179, 179) === -2, 'shortest turn across north');
     dragMap(2, 450, 280);
-    check(S.yaw > 35 && S.tilt > 55, 'right drag orbits');
+    check(!S.autoYaw && S.yaw > 35 && S.tilt > 55, 'right drag overrides automatic rotation');
     const anchor = point(360, 310);
     dragMap(0, 421, 345);
     const moved = screen(anchor);
@@ -142,6 +144,16 @@ if (location.search === '?mode=0') {
     action('view3d');
     for (const loc of cat.maps) {
       switchMap(loc.id);
+      const center = world(0.5, 0.5);
+      check(
+        [0, 0.73, Math.PI / 2, Math.PI, -Math.PI / 2].every((h) => {
+          const f = { p: center, h };
+          const a = geometry({ x: 0.5, y: 0.5, z: 1 }, headingYaw(f));
+          const [px, py] = screen(ahead(f), a);
+          return Math.abs(px - a.W / 2) < 0.0001 && py < a.H / 2;
+        }),
+        'look direction projects upward ' + loc.id,
+      );
       check(
         await waitFor(
           () =>
@@ -343,6 +355,7 @@ if (location.search === '?mode=0') {
     post('fixture');
     await sleep(1800);
     check(fix()?.p[0] === 150 && fix()?.h > 1.5, 'screenshot and heading');
+    check(geometry().sn === 0, '2D stays north up');
     await snap('miniClean', true);
     action('playerHalo');
     await snap('mini', true);
@@ -351,7 +364,34 @@ if (location.search === '?mode=0') {
     action('timer:start');
     action('view3d');
     action('layer:heat');
+    $('.orbit [data-a="autoYaw"]').click();
+    check(
+      await waitFor(() => S.autoYaw && lookYaw === headingYaw(fix())),
+      'align to screenshot heading',
+    );
+    const facing = cameraYaw(),
+      scale = geometry().k;
+    await snap('heading');
     await snap('miniRaid', true);
+    check(Math.abs(facing - 90) < 0.001, 'Customs heading aligned');
+    const recorded = fix();
+    track = [{ ...recorded, h: null }];
+    draw();
+    await sleep(100);
+    check(cameraYaw() === facing, 'keep angle when no heading');
+    $('.orbit [data-a="autoYaw"]').click();
+    track = [{ ...recorded, h: Math.PI }];
+    draw();
+    await sleep(130);
+    check(!S.autoYaw && cameraYaw() === facing, 'manual view ignores changed heading');
+    action('layers');
+    $('#float [data-a="autoYaw"]').click();
+    popup();
+    check(
+      (await waitFor(() => lookYaw === headingYaw(fix()))) && Math.abs(geometry().k - scale) < 0.01,
+      'resume automatic heading without zoom changes',
+    );
+    track = live;
     const ask = window.confirm;
     window.confirm = () => true;
     action('new');

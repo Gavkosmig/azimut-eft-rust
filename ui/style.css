@@ -355,11 +355,9 @@ main {
   color: var(--quiet);
   white-space: nowrap;
 }
-.orbit button { color: var(--accent); min-height: 28px; font-size:12px; }
-.orbit span {padding: 0 8px;}
-@media(max-width: 1040px){
-  .orbit span {display:none;}
-}
+.orbit button { color: var(--quiet); min-height: 30px; font-size:12px; padding: 0 9px; }
+.orbit button.active, .orbit button:hover { color: var(--accent); }
+.orbit .tick { width: 16px; height: 16px; border-radius: 4px; }
 #map {
   display: block;
   width: 100%;
