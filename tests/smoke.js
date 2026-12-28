@@ -248,6 +248,16 @@ if (location.search === '?mode=0') {
     action('view3d');
     openPage('tasks');
     action('select:657315df034d76585f032e01');
+    check(document.querySelectorAll('#screen [data-a^="photo:"]').length === 2, 'photos on both guns only');
+    $('#screen [data-a^="photo:"]')?.click();
+    check(!!$('#photoDialog[open] img') && !S.checked.length, 'open photo without checking');
+    $('#photoDialog [data-a="photoStep:1"]')?.click();
+    check($('#photoDialog img')?.src.endsWith('phpsfBlXI.webp') &&
+      $('.photoFoot small')?.textContent.startsWith('2 / 2'), 'next photo for current objective');
+    check(Object.keys(photos).every(id => cat.quests.some(q => q.goals.some(g => g.id === id))), 'each gallery matches a real goal');
+    check(!photos['5967530a86f77462ba22226b:1'], 'no Customs shed photo for Factory room');
+    await snap('photo');
+    $('#photoDialog [data-a="closePhoto"]')?.click();
     $('.quest-actions [data-a^="showGoal:"]').click();
     check(
       page === 'map' &&
@@ -260,6 +270,7 @@ if (location.search === '?mode=0') {
     $('[data-a="stepGoal:1"]').click();
     const [u, v] = uv([101.04, 276.36]);
     check(target.x === u && target.y === v && !follow, 'next quest point');
+    check(!!$('.quest-preview [data-a="photo:657315df034d76585f032e01:1"]'), 'preview photo follows goal');
     await sleep(900);
     check(
       hits.some((pt) => pt.id === 'preview-1'),
@@ -275,6 +286,13 @@ if (location.search === '?mode=0') {
     check(preview?.points.length === 1 && !S.checked.length, 'individual objective without checking it');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     check(!preview && !$('.quest-preview'), 'dismiss quest preview');
+    const savedOrder = plan.order;
+    plan.order = [{id:'657315df034d76585f032e01:1',points:[[101.04,276.36]]}];
+    check(nearbyPhoto([101,276]).includes('photo:') && !nearbyPhoto([101,220]), 'show photo when near');
+    S.nearPhotos = false;
+    check(!nearbyPhoto([101,276]), 'hide proximity prompt');
+    S.nearPhotos = true;
+    plan.order = savedOrder;
     openPage('tasks');
     action('select:' + cat.quests.find((q) => !q.goals.some((o) => goalMaps(o).length)).id);
     check(
@@ -397,6 +415,11 @@ if (location.search === '?mode=0') {
     action('projectTab:buy');
     check(!!$('[data-have]'), 'shopping');
     openPage('gear');
+    check(W.logsFound && W.config.detectRaid !== false, 'local log watch enabled');
+    $('[data-a="raidConfig:toggle"]').click();
+    check(await waitFor(() => W.config.detectRaid === false), 'disable raid detection');
+    $('[data-a="raidConfig:toggle"]').click();
+    check(await waitFor(() => W.config.detectRaid === true), 're-enable raid detection');
     check(
       updates.auto && updates.portable && !!$('#updates [data-a="checkUpdate"]'),
       'automatic update defaults',
@@ -601,6 +624,14 @@ if (location.search === '?mode=0') {
     action('new');
     check(!openedDoors.size, 'new raid clears manual door state');
     check(!raid.end && raid.left === null, 'new raid clears timer');
+    S.active = ['657315df034d76585f032e01'];
+    const savedTasks = [...S.active];
+    S.visited = ['room'];
+    S.start = [0,0];
+    post('raidFixture');
+    await waitFor(() => m.id === 'customs' && !S.start);
+    check(m.id === 'customs' && !S.start && !S.visited.length && S.active.join() === savedTasks.join(), 'new raid keeps tasks and switches map');
+    S.active = [];
     if (miniOpen) post('mini');
     check(await waitFor(()=>!miniOpen), 'hide mini before quick look');
     post('key',{id:9});

@@ -2,6 +2,7 @@ use crate::{
     autoshot::{self, AutoShot},
     engine::{self, Catalog, Request},
     feed::{self, Feed, Squad},
+    raid,
     update::Updater,
 };
 use serde_json::{json, Value};
@@ -228,10 +229,10 @@ unsafe fn show(h: HWND) {
     );
     let _ = SetForegroundWindow(h);
 }
-unsafe fn select_folder(h: HWND) -> Option<PathBuf> {
+unsafe fn select_folder(h: HWND, title: PCWSTR) -> Option<PathBuf> {
     let dialog = BROWSEINFOW {
         hwndOwner: h,
-        lpszTitle: w!("Папка снимков Escape from Tarkov"),
+        lpszTitle: title,
         ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
         ..Default::default()
     };
@@ -481,6 +482,18 @@ unsafe fn start() -> Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| documents().join("Escape from Tarkov/Screenshots"));
     let mut feed = Feed::new(if qa { data.join("shots") } else { dir });
+    let installed = if qa {
+        fs::create_dir_all(data.join("Logs"))?;
+        Some(data.join("Logs"))
+    } else {
+        raid::installed_logs()
+    };
+    let mut logs = settings["logs"]
+        .as_str()
+        .map(PathBuf::from)
+        .or_else(|| installed.clone());
+    let mut watcher = None;
+    let mut raid_since = None;
     let mut catalog = Catalog::load();
     let mut squad = Squad::new();
     let mut squad_err = squad
@@ -606,6 +619,15 @@ unsafe fn start() -> Result<()> {
             if qa && tick > 190 {
                 PostQuitMessage(1)
             }
+            if board_ready && tick % 4 == 0 {
+                if let Some(id) = watcher.as_mut().and_then(raid::Watch::poll) {
+                    if catalog.map(id).is_some() {
+                        // Keep a first screenshot made between the game starting and our poll.
+                        raid_since = Some((id, feed::now().saturating_sub(1500)));
+                        post(&board, &json!({"event":"raidStart","map":id}));
+                    }
+                }
+            }
             let fresh = feed.poll(tick % 16 == 0);
             let folder = feed.dir.is_dir();
             if board_ready && !qa && shots.tick(folder, fresh, &keys, || in_game()) {
@@ -680,6 +702,10 @@ unsafe fn start() -> Result<()> {
                 }
                 "test" if qa => {
                     fs::write(data.join("results.json"), m.to_string())?;
+                }
+                "raidFixture" if qa => {
+                    fs::write(data.join("Logs/test application_000.log"),
+                        "|application|TRACE-NetworkGameCreate profileStatus: Location: bigmap, shortId: TEST42\n|application|GameStarted:100\n")?;
                 }
                 "fixture" if qa => {
                     let shots = data.join("shots");
@@ -824,6 +850,15 @@ unsafe fn start() -> Result<()> {
                         let _ = sender.send(prices());
                     });
                 }
+                "beginRaid" if index == 0 => {
+                    if let Some((id, since)) = raid_since.take() {
+                        map = id.into();
+                        feed.begin_raid(since);
+                        shots.begin_raid();
+                        last_peers.clear();
+                        enqueue(0, json!({"cmd":"track"}));
+                    }
+                }
                 "new" => {
                     feed = Feed::new(feed.dir.clone());
                     enqueue(0, json!({"cmd":"track"}));
@@ -840,12 +875,36 @@ unsafe fn start() -> Result<()> {
                     );
                 }
                 "folder" => {
-                    if let Some(dir) = select_folder(main) {
+                    if let Some(dir) = select_folder(main, w!("Папка снимков Escape from Tarkov"))
+                    {
                         feed = Feed::new(dir);
                         settings["folder"] = json!(feed.dir);
                         enqueue(0, json!({"cmd":"track"}));
                     }
                 }
+                "raidConfig" if index == 0 => match m["action"].as_str() {
+                    Some("folder") => {
+                        if let Some(dir) =
+                            select_folder(main, w!("Папка Logs или папка Escape from Tarkov"))
+                        {
+                            let dir = if dir.join("Logs").is_dir() {
+                                dir.join("Logs")
+                            } else {
+                                dir
+                            };
+                            settings["logs"] = json!(dir);
+                            logs = Some(dir);
+                        }
+                    }
+                    Some("auto") => {
+                        settings["logs"] = Value::Null;
+                        logs = installed.clone();
+                    }
+                    Some("toggle") => {
+                        settings["detectRaid"] = json!(settings["detectRaid"] == false)
+                    }
+                    _ => {}
+                },
                 "recent" => {
                     let shots = feed::scan(&feed.dir, 0);
                     post(&board, &json!({"event":"history","shots":shots}));
@@ -1019,7 +1078,17 @@ unsafe fn start() -> Result<()> {
                 }
                 _ => (),
             }
-            if matches!(cmd, "squad" | "folder" | "config" | "keys" | "pass") {
+            if index == 0 && matches!(cmd, "ready" | "raidConfig") {
+                watcher = if settings["detectRaid"] == false {
+                    None
+                } else {
+                    logs.clone().map(raid::Watch::new)
+                };
+            }
+            if matches!(
+                cmd,
+                "squad" | "folder" | "config" | "keys" | "pass" | "raidConfig"
+            ) {
                 let _ = store(&data.join("windows.json"), &settings);
             }
             if matches!(
@@ -1027,6 +1096,7 @@ unsafe fn start() -> Result<()> {
                 "ready"
                     | "squad"
                     | "folder"
+                    | "raidConfig"
                     | "config"
                     | "keys"
                     | "pass"
@@ -1057,6 +1127,7 @@ unsafe fn start() -> Result<()> {
                 post(
                     &board,
                     &json!({"event":"windows","config":settings,"dir":feed.dir,"keys":keys,"pass":pass,
+                        "logs":logs,"logsFound":logs.as_ref().is_some_and(|p|p.is_dir()),
                         "shots":shots.config,"shotState":shots.state,"shotButtons":shot_buttons,
                         "shotIntervals":autoshot::INTERVALS}),
                 );

@@ -1104,3 +1104,43 @@ body.mini #float { top: 8px; left: 8px; width: calc(100% - 16px); max-height: ca
     font-size: 13px;
   }
 }
+
+.logPath { overflow-wrap: anywhere; }
+.nearPhoto {
+  top: 120px;
+  left: 18px;
+  color: var(--accent);
+}
+.mini .nearPhoto { top: 46px; left: 9px; font-size: 12px; min-height: 28px; padding: 4px 8px; }
+.overview .nearPhoto { display: none; }
+#photoDialog {
+  width: min(94vw, 1060px);
+  max-width: 96vw;
+  max-height: 96vh;
+  background: var(--bg);
+  color: var(--pale);
+  border: 1px solid #ffffff26;
+  border-radius: 14px;
+  padding: 0;
+  box-shadow: 0 16px 70px #0009;
+}
+#photoDialog::backdrop { background: #070a08b8; }
+#photoDialog .between { padding: 7px 10px 7px 16px; }
+.photoFrame {
+  background: #080b09;
+  height: min(66vh, 53vw);
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 8px;
+  grid-template-rows: minmax(0, 1fr);
+}
+.photoFrame:has(button) { grid-template-rows: auto auto; }
+.photoFrame img { width: 100%; height: 100%; object-fit: contain; }
+.photoFoot { display: flex; padding: 12px; gap: 14px; align-items: center; text-align: center; }
+.photoFoot .prev svg { transform: rotate(180deg); }
+.photoFoot button { background: var(--surface); color: var(--accent); }
+.photoFoot button:hover { background: var(--line); }
+.photoFoot small { margin-top: 3px; }
+.mini #photoDialog { font-size: 12px; }
+.mini .photoFoot { gap: 6px; padding: 6px; }

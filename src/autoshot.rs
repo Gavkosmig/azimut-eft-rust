@@ -172,6 +172,10 @@ pub struct AutoShot {
 }
 
 impl AutoShot {
+    pub fn begin_raid(&mut self) {
+        self.schedule = Schedule::default();
+    }
+
     pub fn new(config: Config) -> Self {
         Self {
             config,

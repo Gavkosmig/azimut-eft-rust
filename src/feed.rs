@@ -57,6 +57,11 @@ pub struct Feed {
     pub batch: Vec<(String, (u64, u64))>,
 }
 impl Feed {
+    pub fn begin_raid(&mut self, since: u64) {
+        *self = Self::new(self.dir.clone());
+        self.since = since;
+    }
+
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,

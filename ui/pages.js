@@ -188,6 +188,7 @@ function journal() {
           '</b><small>' +
           esc(why) +
           '</small><div class="actions">' +
+          photoButton(o.id, true) +
           points
             .map((loc) =>
               btn(
@@ -652,6 +653,14 @@ function preferences() {
     btn('mini', miniOpen ? 'Скрыть миникарту' : 'Показать миникарту', 'primary wide') +
     '</div>' +
     shotCard() +
+    '<div class="card"><h3>Начало рейда</h3>' +
+    btn('raidConfig:toggle', 'Распознавать по журналу EFT' + tick(cfg.detectRaid !== false), 'pref wide') +
+    '<small>При старте нового рейда Азимут выберет карту и сбросит путь, посещения и таймер. Задания сохранятся.</small>' +
+    '<p class="logPath">' + (W.logsFound ? esc(W.logs) : 'Укажите папку Logs установленной игры') + '</p>' +
+    '<div class="actions">' + btn('raidConfig:folder', 'Выбрать Logs', 'outlined') +
+    (cfg.logs ? btn('raidConfig:auto', 'Найти автоматически', 'soft') : '') +
+    '</div>' + btn('nearPhotos', 'Кнопка фото в радиусе 35 м' + tick(S.nearPhotos), 'pref wide spaced') +
+    '<small>Фото загружаются с Tarkov.help только по нажатию.</small></div>' +
     '<div class="card"><h3>Снимки EFT</h3><p>' +
     esc(W.dir) +
     '</p><div class="actions">' +
@@ -827,6 +836,14 @@ function pageAction(k, v) {
       break;
     case 'capture':
       keyCapture = +v;
+      break;
+    case 'raidConfig':
+      send('raidConfig', {action: v});
+      return;
+    case 'nearPhotos':
+      S.nearPhotos = !S.nearPhotos;
+      save();
+      redraw();
       break;
     case 'auto':
       send('config', { auto: !W.config?.auto });

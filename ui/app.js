@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.6.0', auto: true },
+  updates = { state: 'idle', current: '1.7.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -9,7 +9,8 @@ let page = 'map',
   hasFolder = false,
   miniOpen = false,
   replayTimer,
-  notification;
+  notification,
+  raidNumber = 0;
 const openedDoors = new Set();
 const esc = (s) => String(s ?? '').replace(/[<>"'&]/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const send = (cmd, params = {}) => window.chrome.webview.postMessage({ cmd, ...params });
@@ -203,7 +204,7 @@ function hud() {
         btn('north', '↑ Север', '', 'Вернуть камеру на север') +
         '</div>'
       : '') +
-    clockBadge() +
+    clockBadge() + nearbyPhoto(f?.p) +
     (!mini && S.layers.includes('heat')
       ? '<div class="glass heatKey">' +
         (visible.some((s) => s.type === 'spawn')
@@ -328,6 +329,7 @@ function redraw() {
     send('sync', {
       payload: {
         event: 'sync',
+        raidNumber,
         m,
         spots: [],
         layers,
@@ -373,6 +375,36 @@ function requestPlan() {
       side: S.side,
     },
   });
+}
+function beginRaid(id) {
+  raidNumber++;
+  stopReplay();
+  popup();
+  $('#photoDialog').close();
+  picking = false;
+  raid = { end: 0, left: null };
+  preview = null;
+  track = live = [];
+  members = [];
+  plan = {};
+  lookYaw = null;
+  S.start = null;
+  S.visited = [];
+  openedDoors.clear();
+  S.exit = '';
+  autoLayers = [];
+  if (id) {
+    if (id !== S.map) S.floorChoices = {};
+    S.map = id;
+    S.floor = 'auto';
+    selectedItem = '';
+    chooseMap();
+    openPage('map');
+    toast('Новый рейд · ' + m.name);
+  } else if (S.floor === 'auto') applyFloor();
+  send(id ? 'beginRaid' : 'new');
+  resetView();
+  update();
 }
 function switchMap(id) {
   if (!cat.maps.some((x) => x.id === id)) return false;
@@ -551,6 +583,7 @@ function panel() {
                   '</small>'
                 : '') +
               '</div>' +
+              photoButton(q.id) +
               (q.kind === 'exit' ? '' : btn('complete:' + i, tick(false), 'square', 'Выполнено')) +
               '</div>'
             );
@@ -689,6 +722,7 @@ function checkRow(id, name, text, link) {
     '</b><small>' +
     esc(text) +
     '</small></div>' +
+    photoButton(id) +
     (link ? ib(link, 'focus', 'Показать на карте') : '') +
     '</div>'
   );
@@ -818,6 +852,7 @@ function previewControls() {
       'quest-caption',
       text,
     ) +
+    photoButton(points[index].goals.find(o => photos[o.id])?.id) +
     (points.length > 1
       ? ib('stepGoal:-1', 'right', 'Предыдущая точка', 'prev') +
         '<span class="mono">' +
@@ -840,6 +875,15 @@ function action(a) {
     return;
   }
   switch (k) {
+    case 'photo':
+      showPhoto(v);
+      break;
+    case 'photoStep':
+      stepPhoto(+v);
+      break;
+    case 'closePhoto':
+      $('#photoDialog').close();
+      break;
     case 'page':
       openPage(v);
       break;
@@ -1077,20 +1121,7 @@ function action(a) {
         !(S.start || track.length || raid.end || raid.left !== null) ||
         confirm('Сбросить спавн, таймер, путь и посещённые комнаты? Задания сохранятся.')
       ) {
-        stopReplay();
-        raid = { end: 0, left: null };
-        preview = null;
-        track = [];
-        lookYaw = null;
-        S.start = null;
-        S.visited = [];
-        openedDoors.clear();
-        S.exit = '';
-        autoLayers = [];
-        if (S.floor === 'auto') applyFloor();
-        send('new');
-        resetView();
-        update();
+        beginRaid();
       }
       break;
     case 'clear':
@@ -1138,6 +1169,11 @@ $('#bar').onpointerdown = (e) => {
   if (!e.target.closest('button')) send('drag');
 };
 document.addEventListener('keydown', (e) => {
+  if ($('#photoDialog').open) {
+    if (e.key === 'ArrowLeft') stepPhoto(-1);
+    if (e.key === 'ArrowRight') stepPhoto(1);
+    return;
+  }
   if (e.key === 'Escape') {
     popup();
     picking = false;
@@ -1154,6 +1190,9 @@ document.addEventListener('keydown', (e) => {
 });
 function receive(msg) {
   switch (msg.event) {
+    case 'raidStart':
+      if (!mini && cat.maps.some(loc => loc.id === msg.map)) beginRaid(msg.map);
+      break;
     case 'update': {
       const ready = msg.state === 'ready' && updates.state !== 'ready';
       updates = msg;
@@ -1183,6 +1222,7 @@ function receive(msg) {
         playerHalo: true,
         landmarks: true,
         dynamicDetail: true,
+        nearPhotos: true,
         autoZoom: true,
         clearView: true,
         edgePeers: true,
@@ -1229,6 +1269,7 @@ function receive(msg) {
     case 'overview':
       if (mini) {
         overview = msg.active;
+        if (overview) $('#photoDialog').close();
         document.body.classList.toggle('overview', overview);
         if (!overview) fitTeam();
         popup();
@@ -1259,6 +1300,8 @@ function receive(msg) {
       let same = m?.id === msg.m.id,
         level = S.floor,
         last = fix()?.t;
+      if (!same || msg.raidNumber !== raidNumber) $('#photoDialog').close();
+      raidNumber = msg.raidNumber;
       if (drag?.orbit && same) {
         msg.S.tilt = S.tilt;
         msg.S.yaw = S.yaw;

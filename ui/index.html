@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self';img-src 'self' https://maps.local data:;style-src 'self' 'unsafe-inline';object-src 'none';base-uri 'none';connect-src 'none'"
+      content="default-src 'self';img-src 'self' https://maps.local https://cdn.tarkov.help/production/img/articles/ data:;style-src 'self' 'unsafe-inline';object-src 'none';base-uri 'none';connect-src 'none'"
     />
     <title>Азимут</title>
     <link rel="stylesheet" href="style.css" />
@@ -25,6 +25,7 @@
       <section id="screen"></section>
     </main>
     <div id="toast" role="status"></div>
+    <dialog id="photoDialog" aria-label="Фотоподсказка"></dialog>
     <script src="icons.js"></script>
     <script src="map.js"></script>
     <script src="detail.js"></script>
@@ -32,6 +33,7 @@
     <script src="mesh.js"></script>
     <script src="scene.js"></script>
     <script src="raid.js"></script>
+    <script src="photos.js"></script>
     <script src="app.js"></script>
     <script src="pages.js"></script>
   </body>
