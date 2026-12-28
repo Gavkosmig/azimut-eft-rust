@@ -40,7 +40,7 @@ let selectedItem = '',
   lockedZoom = 2.8;
 const fix = () => track[replaying ? frame : track.length - 1];
 // Keep the animated orientation out of the saved manual camera settings.
-let lookYaw = null;
+let lookYaw = null, overview = false;
 function cameraYaw() {
   return S.autoYaw && lookYaw !== null ? lookYaw : S.yaw;
 }
@@ -97,18 +97,20 @@ function mapSize() {
 }
 // Ground coordinates in metres. The same perspective transform is used in scene.js.
 function geometry(c = cam, angle = cameraYaw()) {
+  const wide = overview && c === cam;
+  if (wide) c = {x:.5, y:.5, z:1};
   const size = mapSize(),
     W = canvas.clientWidth,
     H = canvas.clientHeight;
-  const tilt = ((S.view3d ? S.tilt : 0) * Math.PI) / 180,
-    yaw = ((S.view3d ? angle : 0) * Math.PI) / 180;
+  const tilt = ((S.view3d && !wide ? S.tilt : 0) * Math.PI) / 180,
+    yaw = ((S.view3d && !wide ? angle : 0) * Math.PI) / 180;
   const pitch = Math.cos(tilt),
     sin = Math.sin(tilt),
     cs = Math.cos(yaw),
     sn = Math.sin(yaw);
   const focal = Math.max(W, H, 1) * 1.45;
   const width = Math.max(1, W - 28),
-    height = Math.max(1, H - (mini ? 24 : 96));
+    height = Math.max(1, H - (mini && !wide ? 24 : 96));
   let inv = 0;
   for (const x of [-size.w / 2, size.w / 2])
     for (const y of [-size.h / 2, size.h / 2]) {
@@ -178,7 +180,7 @@ function indoors() {
   const p = fix()?.p;
   if (!S.autoZoom || S.floor !== 'auto' || !inMap(p)) return false;
   if (floorImage) return true;
-  if (layers.length || !base?.naturalWidth) return false;
+  if (layers.length || !base?.complete || !base.naturalWidth) return false;
   if (roofSample?.base === base && roofSample.x === p[0] && roofSample.z === p[1]) return roofSample.hit;
   const size = mapSize(), box = mapRect(), [u,v] = uv(p);
   const x = Math.floor((u*size.w-box.x)*base.width/box.w);
@@ -192,7 +194,7 @@ function indoors() {
   return hit;
 }
 function fitTeam() {
-  if (!follow) return;
+  if (!follow || overview) return;
   const me = fix()?.p;
   const solo = S.edgePeers && inMap(me);
   const ps = (solo ? [me] : [me, ...members.map((x) => x.fix?.p)]).filter(inMap).map(uv);
@@ -391,16 +393,19 @@ function label(x, y, text, color) {
 }
 function marker(o, a) {
   const [x, y] = screen(o.p, a),
-    c = colors[o.type],
+    c = o.open ? colors.exit : colors[o.type],
     hot = hover === o.id;
   if (x < -14 || x > a.W + 14 || y < -14 || y > a.H + 14) return;
   if (o.type === 'spawn' && hits.some((s) => s.type === 'spawn' && Math.hypot(s.x - x, s.y - y) < 15))
     return;
-  if (o.type === 'lock' && !o.number && cam.z < 3) {
-    let prev = hits.find((s) => s.type === 'lock' && Math.hypot(s.x - x, s.y - y) < 23);
+  if (o.type === 'lock') {
+    const gap = [44,27,17][detailLevel(a)];
+    let prev = hits.find((s) => s.type === 'lock' && Math.hypot(s.x - x, s.y - y) < gap);
     if (prev) {
-      prev.cluster = (prev.cluster || 1) + 1;
-      prev.text = 'Дверей рядом · ' + prev.cluster + ' · приблизить';
+      prev.doors ??= [visible.find(v=>v.id===prev.id)];
+      prev.doors.push(o);
+      prev.cluster = prev.doors.length;
+      prev.text = 'Дверей рядом · ' + prev.cluster + ' · открыть список';
       circle(prev.x + 10, prev.y - 10, 8, '#121612', colors.lock);
       g.fillStyle = '#111';
       g.font = 'bold 10px Consolas';
@@ -428,8 +433,9 @@ function marker(o, a) {
     g.beginPath();
     if (o.type === 'lock') {
       g.roundRect(-4, -1, 8, 6, 1);
-      g.moveTo(-2.5, -1);
-      g.arc(0, -2, 2.5, Math.PI, 0);
+      const shift = o.open ? 4 : 0;
+      g.moveTo(-2.5 + shift, -1);
+      g.arc(shift, -2, 2.5, Math.PI, 0);
     } else {
       g.moveTo(-5, 0);
       g.lineTo(5, 0);
@@ -493,7 +499,7 @@ function squad(a) {
   for (const peer of members) {
     const p = peer.fix?.p;
     if (!inMap(p)) continue;
-    const edge = S.edgePeers && inMap(me) && peerEdge(p, a, undefined, boxes ??= hudBounds());
+    const edge = !overview && S.edgePeers && inMap(me) && peerEdge(p, a, undefined, boxes ??= hudBounds());
     if (!edge) player(peer.fix, '#' + peer.id, '#8bd3ff', a);
     else arrows.push({...edge, id:peer.id, metres: Math.round(Math.hypot(p[0]-me[0],p[1]-me[1]))});
   }
@@ -578,8 +584,9 @@ function paint(now) {
   }
   lastPaint = now;
 
-  let moving = turnCamera();
+  let moving = !overview && turnCamera();
   for (let k of ['x', 'y', 'z', 'lead']) {
+    if (overview) break;
     const goal = target[k] ?? 0,
       current = cam[k] ?? 0;
     const d = goal - current;
@@ -599,14 +606,16 @@ function paint(now) {
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   g.save();
-  if (mini && S.shape === 'round') {
+  if (mini && !overview && S.shape === 'round') {
     g.beginPath();
     g.arc(W / 2, H / 2, Math.min(W, H) / 2, 0, 2 * Math.PI);
     g.clip();
   }
   let heat = null;
   if (S.layers.includes('heat') && approaches) heat = heatImage ??= forecast();
-  const use3d = S.view3d && base?.naturalWidth;
+  // PNG dimensions can be available before its pixels. Never cache an empty mesh.
+  const ready = base?.complete && base.naturalWidth;
+  const use3d = !overview && S.view3d && ready;
   if (use3d) {
     try {
       renderScene(a, heat);
@@ -617,14 +626,14 @@ function paint(now) {
       return;
     }
   } else {
-    if (scene) releaseScene();
+    if (scene && !overview) releaseScene();
     const bg = g.createRadialGradient(W / 2, H / 2, 0, W / 2, H / 2, Math.max(W, H) * 0.8);
     bg.addColorStop(0, '#2a342c');
     bg.addColorStop(1, '#101513');
     g.fillStyle = bg;
     g.fillRect(0, 0, W, H);
   }
-  if (!use3d && base?.naturalWidth) {
+  if (!use3d && ready) {
     let k = Math.min(a.w / base.width, a.h / base.height),
       w = base.width * k,
       h = base.height * k;
@@ -632,10 +641,10 @@ function paint(now) {
       y = a.y + (a.h - h) / 2;
     g.save();
     g.filter = 'sepia(32%) hue-rotate(14deg) saturate(75%) brightness(.89) contrast(.9)';
-    g.globalAlpha = floorImage ? 0.42 : 1;
+    g.globalAlpha = floorImage && !overview ? 0.42 : 1;
     g.drawImage(base, x, y, w, h);
     g.filter = 'none';
-    if (floorImage) {
+    if (floorImage && !overview) {
       let f = floorImage;
       g.globalAlpha = 1;
       g.filter = 'none';
@@ -694,13 +703,28 @@ function paint(now) {
       from = o.p;
     }
   }
+  const detail = detailLevel(a);
   for (let type of ['spawn', 'cache', 'lock', 'exit', 'loot', 'goal'])
     for (const o of visible)
       if (
         o.type === type &&
+        (type !== 'cache' || detail > 0) &&
+        (type !== 'lock' || !S.dynamicDetail || overview || !doorDirection(o)) &&
         (S.layers.includes(type) || type === 'loot' || (type === 'spawn' && picking))
       )
         marker(o, a);
+  drawNames(a,detail);
+  const card = $('#float .doorMeta');
+  if (card && !overview) {
+    const door = visible.find(o => o.type === 'lock' && o.i === +card.dataset.index);
+    if (door) {
+      const [x,y] = screen(door.p,a);
+      circle(x,y,18,'#111613','transparent',5);
+      circle(x,y,18,door.open ? colors.exit : colors.lock,'#ffb26d16',2);
+      const direction = doorDirection(door);
+      if (direction) label(x,y-33,direction,'#92d8ff');
+    }
+  }
   if (S.start && !replaying) {
     const [x, y] = screen(S.start, a);
     circle(x, y, 7, '#131612', colors.exit, 2);
@@ -735,7 +759,7 @@ function paint(now) {
     circle(x, y, 18, '#101510', 'transparent', 5);
     circle(x, y, 18, colors.goal, '#d1f87b22', 2);
   }
-  if (mini && S.shape === 'tactical') {
+  if (mini && !overview && S.shape === 'tactical') {
     circle(W / 2, H / 2, W * 0.25, '#d1f87b77', 'transparent', 1);
     circle(W / 2, H / 2, W * 0.45, '#d1f87b55', 'transparent', 1);
   }
@@ -812,7 +836,8 @@ const hit = (e) =>
   hits
     .slice()
     .reverse()
-    .find((o) => Math.hypot(o.x - e.offsetX, o.y - e.offsetY) < 13);
+    .find((o) => Math.hypot(o.x - e.offsetX, o.y - e.offsetY) < 13 ||
+      o.cluster && Math.hypot(o.x + 10 - e.offsetX, o.y - 10 - e.offsetY) < 10);
 canvas.onpointermove = (e) => {
   if (drag) {
     const { x, y, c } = drag,
@@ -894,7 +919,12 @@ canvas.onpointerup = (e) => {
     return;
   }
   let o = hit(e);
-  if (o?.cluster) focus(o.p, Math.max(3, cam.z * 2));
+  if (o?.doors) doorGroup(o.doors);
+  else if (o?.type === 'lock') doorCard(o);
+  else if (o?.id?.startsWith('g') && plan.order[+o.id.slice(1)]?.kind === 'room') {
+    const room = plan.order[+o.id.slice(1)];
+    action('door:' + room.id.split('/')[1]);
+  }
   else if (o && !mini) inspect(o);
 };
 new ResizeObserver(() => {

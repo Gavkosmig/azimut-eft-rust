@@ -94,6 +94,8 @@ struct Quest {
 }
 #[derive(Serialize, Clone)]
 pub struct Spot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<u8>,
     pub p: Pt,
     pub name: String,
     kind: String,
@@ -171,6 +173,7 @@ impl Catalog {
         }
         for f in lines(include_str!("../assets/maps/loot.txt")) {
             d.spots.entry(f[0].into()).or_default().push(Spot {
+                level: None,
                 p: xy(&f, 1),
                 name: f[4].into(),
                 kind: f[3].into(),
@@ -189,6 +192,7 @@ impl Catalog {
                         .any(|s| s.key == f[4] && dist(s.p, xy(&f, 2)) < 1.)
                     {
                         list.push(Spot {
+                            level: None,
                             p: xy(&f, 2),
                             name: "Запертое помещение".into(),
                             kind: "lock".into(),
@@ -220,6 +224,7 @@ impl Catalog {
         for f in lines(include_str!("../assets/maps/exits.txt")) {
             let start = f[0] == "S";
             d.spots.entry(f[1].into()).or_default().push(Spot {
+                level: None,
                 p: xy(&f, 2),
                 name: if start { f[4] } else { f[6] }.into(),
                 kind: if start { "spawn" } else { f[4] }.into(),
@@ -231,6 +236,44 @@ impl Catalog {
                     f[5].split(',').map(String::from).collect()
                 },
             });
+        }
+        // Old profiles use the index in spots as the room id. Only append new doors.
+        for f in lines(include_str!("doors.txt")) {
+            let list = d.spots.get_mut(f[0]).unwrap();
+            let p = xy(&f, 1);
+            let level = f[3].parse().ok();
+            if let Some(s) = list
+                .iter_mut()
+                .find(|s| s.kind == "lock" && s.key == f[4] && dist(s.p, p) < 0.05)
+            {
+                s.level = level;
+            } else {
+                list.push(Spot {
+                    p,
+                    level,
+                    kind: "lock".into(),
+                    key: f[4].into(),
+                    name: "Запертое помещение".into(),
+                    extra: String::new(),
+                    groups: vec![],
+                });
+            }
+        }
+        // The original loot list also described the shop as a combined pair.
+        // Keep its slots for profile migration, show only the two actual locks.
+        for s in d.spots.get_mut("interchange").unwrap().iter_mut() {
+            if s.key.contains("Kiba Arms") {
+                if s.key.starts_with("Ключи ") {
+                    s.kind = "legacy".into();
+                } else {
+                    s.name = if s.key.contains("наружной") {
+                        "KIBA · наружная дверь"
+                    } else {
+                        "KIBA · внутренняя дверь"
+                    }
+                    .into();
+                }
+            }
         }
         d.floors = lines(include_str!("../assets/floors/floors.txt")).collect();
         d.zones = lines(include_str!("../assets/floors/zones.txt")).collect();
@@ -544,14 +587,23 @@ impl Catalog {
         for (i, s) in spots.iter().enumerate() {
             let id = format!("{}/{}", r.map, i);
             if s.kind == "lock" && r.rooms.contains(&id) && !r.visited.contains(&id) {
-                let key = add(&mut items, &r.map, "key", &s.key, 1, &s.name);
+                let needs = if s.key.contains("Kiba Arms") {
+                    spots
+                        .iter()
+                        .filter(|v| v.kind == "lock" && v.key.contains("Kiba Arms"))
+                        .map(|v| add(&mut items, &r.map, "key", &v.key, 1, &s.name))
+                        .collect()
+                } else {
+                    vec![add(&mut items, &r.map, "key", &s.key, 1, &s.name)]
+                };
                 pool.push(Goal {
                     id,
+                    floor: s.level,
                     name: s.name.clone(),
                     text: s.key.clone(),
                     kind: "room".into(),
                     points: vec![s.p],
-                    needs: vec![key],
+                    needs,
                     ..Default::default()
                 })
             }
@@ -647,6 +699,7 @@ impl Catalog {
                         .get(&g.id)
                         .copied()
                         .filter(|n| *n <= 5)
+                        .or(g.floor)
                         .or_else(|| {
                             self.destinations
                                 .get(r.map.as_str())?
@@ -764,6 +817,36 @@ mod tests {
             });
             assert_eq!(plan["order"], json!([]));
         }
+    }
+    #[test]
+    fn door_catalog() {
+        let d = Catalog::load();
+        let locks = |id: &str| d.spots[id].iter().filter(|s| s.kind == "lock").count();
+        assert!(locks("customs") >= 34);
+        assert!(locks("shoreline") >= 30);
+        assert!(locks("terminal") >= 2);
+        let kiba: Vec<_> = d.spots["interchange"]
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == "lock" && s.key.contains("Kiba Arms"))
+            .collect();
+        assert_eq!(kiba.len(), 2);
+        let plan = d.plan(&Request {
+            map: "interchange".into(),
+            rooms: HashSet::from([format!("interchange/{}", kiba[0].0)]),
+            origin: Some([10., -35.]),
+            ..Default::default()
+        });
+        assert_eq!(plan["order"][0]["needs"].as_array().unwrap().len(), 2);
+        let dorm = &d.spots["customs"];
+        assert!(dorm.iter().any(|d| d.key.contains("комнаты 315")));
+        assert_eq!(
+            d.spots["interchange"]
+                .iter()
+                .filter(|d| d.name == "Медцентр МЧС")
+                .count(),
+            3
+        );
     }
     #[test]
     fn navigation() {

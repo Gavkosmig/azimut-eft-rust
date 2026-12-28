@@ -17,6 +17,10 @@ if (location.search === '?mode=0') {
     for (let i = 0; i < 60 && !plan?.order; i++) await sleep(100);
     check(cat.quests.length === 506 && cat.maps.length === 10 && market === undefined, 'catalog');
     check(base.naturalWidth === 1600, 'map');
+    check(S.dynamicDetail && S.landmarks, 'map detail and names enabled');
+    check(typeof detailLevel === 'function' && detailLevel({k:.35}) < detailLevel({k:6}), 'graduated detail');
+    check(typeof buildings !== 'undefined' && cat.maps.every(loc => buildings[loc.id]?.length), 'landmarks on every map');
+    check(!!W.keys?.[9], 'hold overview default');
     receive({event:'peers',members:[{id:1,fix:{p:world(0.2,0.2)}}]});
     check(Math.abs(target.x-0.2)<0.001, 'follow peers before own position arrives');
     receive({event:'peers',members:[]});
@@ -24,6 +28,32 @@ if (location.search === '?mode=0') {
     hasFolder = true;
     header();
     await snap('board');
+    check(hits.some(h => h.doors?.length > 1), 'door clusters at district scale');
+    check(!hits.some(h => h.type === 'cache'), 'caches stay hidden at district scale');
+    const stack = hits.find(h => h.doors?.length > 1);
+    if (stack) {
+      drag = {moved:false,orbit:false};
+      canvas.onpointerup({offsetX:stack.x,offsetY:stack.y});
+      canvas.click();
+      check(!!$('#float .doorRow'), 'door picker survives click');
+      $('#float .doorRow')?.click();
+      check(!!$('#float .doorMeta'), 'door inspection');
+      const state = $('#float [data-a^="opened:"]');
+      const idx = +state?.dataset.a.split(':')[1];
+      state?.click();
+      check(visible.some(o=>o.i===idx && o.open), 'opened mark follows door');
+      $('#float [data-a^="opened:"]')?.click();
+      check(!openedDoors.size, 'undo door mark');
+      popup();
+      resetView();
+    }
+    action('nav:dynamicDetail');
+    check(detailLevel({k:.2}) === 2, 'disable dynamic detail');
+    action('nav:dynamicDetail');
+    action('nav:landmarks');
+    check(!S.landmarks, 'toggle place names');
+    action('nav:landmarks');
+    popup();
     const waitFor = async (test) => {
       for (let i = 0; i < 60 && !test(); i++) await sleep(50);
       return !!test();
@@ -164,8 +194,23 @@ if (location.search === '?mode=0') {
     S.side = 'pmc';
     action('room:' + room);
     action('view3d');
+    S.visited = [m.id + '/' + room];
+    S.rooms = [...S.visited];
+    check(roomRow(spots[room], room).includes('Добавить в маршрут'), 'visited room can be re-added');
+    S.visited = [];
+    S.rooms = [];
     for (const loc of cat.maps) {
       switchMap(loc.id);
+      if (loc.id === 'interchange') {
+        check(roomList().filter(o => o.key.includes('Kiba Arms')).length === 2, 'two KIBA locks');
+        const old = 'interchange/' + spots.findIndex(o=>o.kind==='legacy');
+        const profile = {rooms:[old], visited:[old], floorChoices:{[old]:1}};
+        migrateRooms(profile, spots);
+        const now = profile.rooms[0];
+        check(now !== old && profile.visited[0] === now && profile.floorChoices[now] === 1 &&
+          spots[now.split('/')[1]].key.includes('Kiba Arms'), 'old KIBA profile migrated');
+      }
+      check(buildings[m.id].every(([x,z])=>inMap([x,z])), 'in bounds landmarks ' + loc.id);
       const center = world(0.5, 0.5);
       check(
         [0, 0.73, Math.PI / 2, Math.PI, -Math.PI / 2].every((h) => {
@@ -319,6 +364,16 @@ if (location.search === '?mode=0') {
     action('timer:start');
     await snap('stairs');
     await snap('stairsMini', true);
+    const east = visible.find(v => v.type === 'lock' && v.text.includes('222 восточного'));
+    action('door:' + east.i);
+    check(typeof doorDirection === 'function' && doorDirection(east) === '↓ 2 этаж', 'door is below displayed floor');
+    check(typeof doorDirection === 'function' && !doorDirection({level:3}), 'no direction on same floor');
+    check($('#float').textContent.includes('балкон') && $('#float').textContent.includes('226'), 'balcony entrance offered');
+    $('#float .doorRow').click();
+    check($('#float h3').innerText.includes('226'), 'jump to alternative entrance');
+    await snap('balcony');
+    popup();
+    action('follow');
     action('timer:reset');
     const savedLayers = autoLayers;
     autoLayers = [];
@@ -374,7 +429,8 @@ if (location.search === '?mode=0') {
       'auto screenshot defaults',
     );
     check(
-      $('#shotKey option[value="F9"]').disabled && !!$('[data-a="capture:8"]'),
+      $('#shotKey option[value="F9"]').disabled && !!$('[data-a="capture:8"]') &&
+        $('#shotKey option[value="F7"]').disabled && !!$('[data-a="capture:9"]'),
       'avoid shortcut conflicts',
     );
     const changeShot = async (control, value) => {
@@ -433,6 +489,11 @@ if (location.search === '?mode=0') {
       scale = geometry().k;
     await snap('heading');
     await snap('miniRaid', true);
+    post('key',{id:9});
+    await snap('overview',true);
+    post('endOverview');
+    await snap('afterOverview',true);
+    check(miniOpen && S.view3d && S.autoYaw, 'overview keeps visible mini and camera options');
     check(Math.abs(facing - 90) < 0.001, 'Customs heading aligned');
     const recorded = fix();
     const anchored = (a, fraction = 0.6) => {
@@ -535,8 +596,17 @@ if (location.search === '?mode=0') {
     track = live;
     const ask = window.confirm;
     window.confirm = () => true;
+    receive({event:'doorAction', map:m.id, kind:'opened', i:room});
+    check(openedDoors.has(room), 'mini can mark doors via main');
     action('new');
+    check(!openedDoors.size, 'new raid clears manual door state');
     check(!raid.end && raid.left === null, 'new raid clears timer');
+    if (miniOpen) post('mini');
+    check(await waitFor(()=>!miniOpen), 'hide mini before quick look');
+    post('key',{id:9});
+    check(await waitFor(()=>miniOpen),'hold opens hidden mini');
+    post('endOverview');
+    check(await waitFor(()=>!miniOpen),'release hides previously hidden mini');
     action('clock');
     action('timer:start');
     switchMap('woods');
@@ -548,6 +618,7 @@ if (location.search === '?mode=0') {
     sample.fillRect(0,0,2,4);
     base = sample.canvas;
     Object.defineProperty(base, 'naturalWidth', { value:4 });
+    Object.defineProperty(base, 'complete', { value:true });
     track = [{p:world(0.42,0.5)}];
     check(indoors(), 'roof footprint without interior plan');
     track = [{p:world(0.56,0.5)}];

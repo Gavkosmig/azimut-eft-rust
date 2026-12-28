@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.5.0', auto: true },
+  updates = { state: 'idle', current: '1.6.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -10,6 +10,7 @@ let page = 'map',
   miniOpen = false,
   replayTimer,
   notification;
+const openedDoors = new Set();
 const esc = (s) => String(s ?? '').replace(/[<>"'&]/g, (c) => '&#' + c.charCodeAt(0) + ';');
 const send = (cmd, params = {}) => window.chrome.webview.postMessage({ cmd, ...params });
 const btn = (a, html, cl = '', title = '') =>
@@ -63,7 +64,7 @@ const pages = {
   gear: ['gear', 'Настройки'],
 };
 const titles = {
-  lock: 'Ключи',
+  lock: 'Двери',
   cache: 'Тайники',
   spawn: 'Спавны',
   exit: 'Выходы',
@@ -170,8 +171,10 @@ function header() {
 }
 function popup(html = '', right = false) {
   let f = $('#float');
+  if (f.querySelector('.doorMeta')) draw();
   f.className = right ? 'right' : '';
   f.innerHTML = html;
+  f.scrollTop = 0;
 }
 function autoYawButton(wide = false) {
   const tip = S.autoYaw
@@ -272,6 +275,7 @@ function buildMarkers() {
         name: s.name,
         p: s.p,
         text: s.key || 'Возможный спавн ЧВК',
+        ...(s.kind === 'lock' && { level:s.level, extra:s.extra, open:openedDoors.has(i) }),
       });
   });
   for (let [i, s] of (plan.exits || []).entries())
@@ -346,7 +350,7 @@ function save() {
 }
 function update() {
   if (!m || mini) return;
-  if (!$('#float [data-a^="timer:"], #playerOffset:focus, #float [data-a^="destination:"]')) popup();
+  if (!$('#float [data-a^="timer:"], #playerOffset:focus, #float [data-a^="destination:"], #float .doorMeta, #float .doorRow')) popup();
   save();
   requestPlan();
 }
@@ -381,6 +385,7 @@ function switchMap(id) {
     stopReplay();
     preview = null;
     S.map = id;
+    openedDoors.clear();
     raid = { end: 0, left: null };
     S.floor = 'auto';
     S.floorChoices = {};
@@ -397,6 +402,7 @@ function switchMap(id) {
   return true;
 }
 function inspect(o) {
+  if (o?.type === 'lock') return doorCard(o);
   let s = spots[o.i];
   popup(
     '<div class="between"><h3>' +
@@ -407,13 +413,6 @@ function inspect(o) {
       esc(o.text) +
       '</div>' +
       (s?.extra ? '<p class="spaced">' + esc(s.extra) + '</p>' : '') +
-      (s?.kind === 'lock'
-        ? btn(
-            'room:' + o.i,
-            icon('route') + (S.rooms.includes(m.id + '/' + o.i) ? 'Убрать из маршрута' : 'В маршрут'),
-            'primary wide spaced',
-          )
-        : '') +
       (s?.kind === 'spawn' ? btn('spawn:' + o.i, 'Начать здесь', 'primary wide spaced') : '') +
       (o.type === 'exit'
         ? btn('setExit:' + encodeURIComponent(o.name), 'Выбрать выход', 'primary wide spaced')
@@ -422,7 +421,7 @@ function inspect(o) {
 }
 const roomTitle = (s) => (s.name === 'Запертое помещение' ? s.key : s.name);
 function roomRow(s, i, full = false) {
-  let added = S.rooms.includes(m.id + '/' + i);
+  let added = roomActive(i);
   return (
     '<div class="row" data-a="inspect:' +
     i +
@@ -745,6 +744,8 @@ function layerMenu() {
     : '';
   popup(
     '<h3>Слои карты</h3>' +
+      btn('nav:dynamicDetail', tick(S.dynamicDetail) + 'Динамическая детализация', 'wide') +
+      btn('nav:landmarks', tick(S.landmarks) + 'Названия зданий', 'wide') +
       btn('nav:autoZoom', tick(S.autoZoom) + 'Автомасштаб в зданиях', 'wide') +
       btn('nav:edgePeers', tick(S.edgePeers) + 'Стрелки напарников по краям', 'wide') +
       camera +
@@ -856,7 +857,7 @@ function action(a) {
       layerMenu();
       break;
     case 'nav':
-      if (!['autoZoom', 'edgePeers', 'clearView'].includes(v)) break;
+      if (!['autoZoom', 'edgePeers', 'clearView', 'dynamicDetail', 'landmarks'].includes(v)) break;
       S[v] = !S[v];
       if (v !== 'clearView') fitTeam();
       save();
@@ -1002,9 +1003,36 @@ function action(a) {
       focus(o.p || o.points[0]);
       break;
     }
+    case 'door': {
+      const door = visible.find(x => x.type === 'lock' && x.i === +v);
+      if (!door) break;
+      focus(door.p, Math.max(6, Math.min(18,target.z)));
+      doorCard(door);
+      break;
+    }
+    case 'opened': {
+      if (mini) {
+        send('doorAction', {map:m.id, i:+v, kind:k});
+        popup();
+        break;
+      }
+      if (spots[v]?.kind !== 'lock') break;
+      if (openedDoors.has(+v)) openedDoors.delete(+v);
+      else openedDoors.add(+v);
+      redraw();
+      if ($('#float .doorMeta')) doorCard(visible.find(o => o.i === +v));
+      break;
+    }
     case 'room': {
+      if (mini) {
+        send('doorAction', {map:m.id, i:+v, kind:k});
+        popup();
+        break;
+      }
+      if (spots[v]?.kind !== 'lock') break;
+      popup();
       let id = m.id + '/' + v;
-      toggle(S.rooms, id);
+      if (roomActive(v) || !S.rooms.includes(id)) toggle(S.rooms, id);
       S.visited = S.visited.filter((x) => x !== id);
       update();
       if (page !== 'map') renderPage();
@@ -1012,6 +1040,7 @@ function action(a) {
     }
     case 'inspect':
       openPage('map');
+      if (spots[v]?.kind === 'lock') return action('door:' + v);
       focus(spots[v].p);
       inspect(visible.find((x) => x.id === 's' + v));
       break;
@@ -1055,6 +1084,7 @@ function action(a) {
         lookYaw = null;
         S.start = null;
         S.visited = [];
+        openedDoors.clear();
         S.exit = '';
         autoLayers = [];
         if (S.floor === 'auto') applyFloor();
@@ -1101,7 +1131,7 @@ function action(a) {
 }
 document.addEventListener('click', (e) => {
   let b = e.target.closest('[data-a]');
-  if (!e.target.closest('#float,.layers,.location')) popup();
+  if (!e.target.closest('#float,.layers,.location,#map')) popup();
   if (b) action(b.dataset.a);
 });
 $('#bar').onpointerdown = (e) => {
@@ -1151,6 +1181,8 @@ function receive(msg) {
         floor: 'auto',
         side: 'pmc',
         playerHalo: true,
+        landmarks: true,
+        dynamicDetail: true,
         autoZoom: true,
         clearView: true,
         edgePeers: true,
@@ -1178,6 +1210,7 @@ function receive(msg) {
         ...msg.profile,
       };
       S.tilt = Math.min(68, Math.max(12, Number(S.tilt) || 50));
+      migrateRooms(S, cat.spots.interchange);
       if (![1.5, 2.5, 4].includes(S.pace)) S.pace = 2.5;
       if (![1, 2, 3, 5].includes(S.reserve)) S.reserve = 2;
       if (!Number.isInteger(S.playerOffset) || S.playerOffset < 0 || S.playerOffset > 20)
@@ -1192,6 +1225,21 @@ function receive(msg) {
       mapAwake = msg.active;
       if (mapAwake) draw();
       else releaseScene();
+      break;
+    case 'overview':
+      if (mini) {
+        overview = msg.active;
+        document.body.classList.toggle('overview', overview);
+        if (!overview) fitTeam();
+        popup();
+        hover = null;
+        $('#tip').style.display = 'none';
+        draw();
+      }
+      break;
+    case 'doorAction':
+      if (!mini && msg.map === m.id && spots[msg.i]?.kind === 'lock' && ['opened','room'].includes(msg.kind))
+        action(msg.kind + ':' + msg.i);
       break;
     case 'playerOffset':
       previewOffset(msg.value);
@@ -1222,6 +1270,7 @@ function receive(msg) {
       if (sceneUnavailable) S.view3d = false;
       if (!S.view3d && scene) releaseScene();
       if (!same) {
+        popup();
         cat = { maps: [m], floors: layers, spots: { [m.id]: [] } };
         let az = autoLayers;
         chooseMap();

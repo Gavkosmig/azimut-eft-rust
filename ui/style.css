@@ -963,6 +963,26 @@ body.mini .miniInfo {
   font-size: 11px;
   letter-spacing: 0;
 }
+.overview #scene, .overview .zoom, .overview .miniInfo { display: none; }
+body.mini.overview #bar { padding: 0 24px; }
+.overview #bar button { display: none; }
+.overview #bar::after {
+  content: 'ОБЗОР   /   СЕВЕР ↑';
+  color: var(--accent);
+  font: 600 12px 'Segoe UI';
+  letter-spacing: 1.6px;
+}
+.doorMeta { color: var(--accent); font-size: 13px; font-weight: 600; }
+.doorKey { color: var(--amber); margin: 8px 0; }
+#float .doorRow {
+  padding: 9px;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  white-space: normal;
+  height: auto;
+}
+#float .doorRow small { display: block; margin-top: 3px; }
+body.mini #float { top: 8px; left: 8px; width: calc(100% - 16px); max-height: calc(100% - 16px); }
 @media (max-width: 1120px) {
   :root {
     --rail: 70px;

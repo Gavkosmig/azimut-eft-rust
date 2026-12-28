@@ -62,10 +62,10 @@ try {
     $run=New-Item -ItemType Directory -Force -Path .\dist\Azimut-Rust
     Copy-Item "$stage\*" -Destination $run -Recurse -Force
     if ($Package) {
-        Compress-Archive -Path "$stage\*" -DestinationPath .\dist\Azimut-Rust-1.5.0-Portable.zip -Force
+        Compress-Archive -Path "$stage\*" -DestinationPath .\dist\Azimut-Rust-1.6.0-Portable.zip -Force
         & $Iscc '/Qp' "/DBundle=$stage" .\setup.iss
         if ($LASTEXITCODE) {throw 'Setup failed'}
-        Get-Item .\dist\Azimut-Rust-1.5.0-Setup.exe,.\dist\Azimut-Rust-1.5.0-Portable.zip | ForEach-Object {
+        Get-Item .\dist\Azimut-Rust-1.6.0-Setup.exe,.\dist\Azimut-Rust-1.6.0-Portable.zip | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()+'  '+$_.Name
         } | Set-Content .\dist\SHA256SUMS.txt -Encoding ASCII
     }

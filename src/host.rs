@@ -64,7 +64,7 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_CLOSE => {
             let _ = ShowWindow(h, SW_HIDE);
         }
-        WM_HOTKEY => enqueue(0, json!({"cmd":"key","id":w.0})),
+        WM_HOTKEY => enqueue(0, json!({"cmd":"key","id":w.0,"combo":l.0 as u32})),
         DRAG => {
             let _ = ReleaseCapture();
             SendMessageW(h, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), None);
@@ -327,14 +327,91 @@ fn prices() -> Option<Value> {
 fn toast(v: &ICoreWebView2, text: &str) {
     post(v, &json!({"event":"toast","text":text}))
 }
-unsafe fn bind(h: HWND, keys: &Value) -> Vec<String> {
+const OVERVIEW: usize = 9;
+const DEFAULT_KEYS: [&str; 10] = ["F8", "F9", "F10", "F11", "", "", "", "", "", "F7"];
+
+struct Overview {
+    rect: RECT,
+    visible: bool,
+    combo: u32,
+}
+impl Overview {
+    unsafe fn begin(mini: HWND, combo: u32, qa: bool) -> Option<Self> {
+        let mut rect = RECT::default();
+        GetWindowRect(mini, &mut rect).ok()?;
+        let visible = IsWindowVisible(mini).as_bool();
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromWindow(mini, MONITOR_DEFAULTTONEAREST);
+        GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+        let r = info.rcMonitor;
+        // QA exercises the actual window transition away from the user's desktop.
+        let (x, y, w, h) = if qa {
+            (-10500, -10500, 1280, 720)
+        } else {
+            (r.left, r.top, r.right - r.left, r.bottom - r.top)
+        };
+        SetWindowPos(
+            mini,
+            Some(HWND_TOPMOST),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        )
+        .ok()?;
+        Some(Self {
+            rect,
+            visible,
+            combo,
+        })
+    }
+
+    fn held(combo: u32, down: impl Fn(i32) -> bool) -> bool {
+        down((combo >> 16) as i32)
+            && [
+                (MOD_ALT, VK_MENU),
+                (MOD_CONTROL, VK_CONTROL),
+                (MOD_SHIFT, VK_SHIFT),
+            ]
+            .iter()
+            .all(|(m, k)| combo & m.0 == 0 || down(k.0 as i32))
+    }
+
+    unsafe fn restore(self, mini: HWND) {
+        let r = self.rect;
+        let show = if self.visible {
+            SWP_SHOWWINDOW
+        } else {
+            SWP_HIDEWINDOW
+        };
+        let _ = SetWindowPos(
+            mini,
+            Some(HWND_TOPMOST),
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOACTIVATE | show,
+        );
+    }
+}
+unsafe fn bind(h: HWND, keys: &Value, shot_key: &str) -> Vec<String> {
     let mut list = vec![];
-    for (i, key) in ["F8", "F9", "F10", "F11", "", "", "", "", ""]
-        .iter()
-        .enumerate()
-    {
+    // Release all old slots before reassigning one to another action.
+    for i in 0..DEFAULT_KEYS.len() {
         let _ = UnregisterHotKey(Some(h), i as i32);
-        let name = keys[i].as_str().unwrap_or(key);
+    }
+    for (i, key) in DEFAULT_KEYS.iter().enumerate() {
+        let default = if i == OVERVIEW && shot_key == "F7" {
+            "Ctrl+F7"
+        } else {
+            key
+        };
+        let name = keys[i].as_str().unwrap_or(default);
         if name.is_empty() {
             list.push(String::new());
             continue;
@@ -484,9 +561,9 @@ unsafe fn start() -> Result<()> {
     let board = init_view(env.clone(), main, &root, 0)?;
     let overlay = init_view(env, mini, &root, 1)?;
     let mut keys = if qa {
-        vec!["F8".to_string(), "F9".into(), "F10".into(), "F11".into()]
+        DEFAULT_KEYS.iter().map(|s| s.to_string()).collect()
     } else {
-        bind(main, &settings["keys"])
+        bind(main, &settings["keys"], &shots.config.key)
     };
     let mut map = String::new();
     let mut last_peers = vec![];
@@ -498,6 +575,7 @@ unsafe fn start() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut next_fetch = 0;
     let mut visible = false;
+    let mut overview: Option<Overview> = None;
     let mut board_active = true;
     let mut last_folder = feed.dir.is_dir();
     let mut msg = MSG::default();
@@ -512,7 +590,15 @@ unsafe fn start() -> Result<()> {
     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
         let _ = TranslateMessage(&msg);
         DispatchMessageW(&msg);
-        if msg.message == WM_TIMER && msg.hwnd == main {
+        if msg.message == WM_TIMER && msg.hwnd == main && msg.wParam.0 == 2 {
+            if overview
+                .as_ref()
+                .is_some_and(|o| !Overview::held(o.combo, |k| GetAsyncKeyState(k) < 0))
+            {
+                enqueue(0, json!({"cmd":"endOverview"}));
+            }
+        }
+        if msg.message == WM_TIMER && msg.hwnd == main && msg.wParam.0 == 1 {
             tick = tick.wrapping_add(1);
             if board_ready && !qa && updater.poll() {
                 post(&board, &updater.status());
@@ -568,10 +654,30 @@ unsafe fn start() -> Result<()> {
                         post(&board, &json!({"event":"key","id":3}))
                     }
                     8 => cmd = "toggleShots",
+                    9 => cmd = "overview",
                     _ => post(&board, &json!({"event":"key","id":m["id"]})),
                 }
             }
             match cmd {
+                "overview" if overview.is_none() && mini_ready && index == 0 => {
+                    let combo = m["combo"].as_u64().unwrap_or(0) as u32;
+                    if qa || Overview::held(combo, |k| GetAsyncKeyState(k) < 0) {
+                        overview = Overview::begin(mini, combo, qa);
+                        if overview.is_some() {
+                            post(&overlay, &json!({"event":"overview","active":true}));
+                            if !qa && SetTimer(Some(main), 2, 25, None) == 0 {
+                                enqueue(0, json!({"cmd":"endOverview"}));
+                            }
+                        }
+                    }
+                }
+                "endOverview" => {
+                    if let Some(o) = overview.take() {
+                        let _ = KillTimer(Some(main), 2);
+                        o.restore(mini);
+                        post(&overlay, &json!({"event":"overview","active":false}));
+                    }
+                }
                 "test" if qa => {
                     fs::write(data.join("results.json"), m.to_string())?;
                 }
@@ -638,6 +744,16 @@ unsafe fn start() -> Result<()> {
                     );
                     if current["event"] == "sync" {
                         post(&overlay, &current)
+                    }
+                }
+                "doorAction" if index == 1 && m["map"] == map => {
+                    if let (Some(i), Some(kind @ ("room" | "opened"))) =
+                        (m["i"].as_u64(), m["kind"].as_str())
+                    {
+                        post(
+                            &board,
+                            &json!({"event":"doorAction","map":map,"i":i,"kind":kind}),
+                        );
                     }
                 }
                 "playerOffset" if index == 0 && mini_ready => {
@@ -794,7 +910,7 @@ unsafe fn start() -> Result<()> {
                 }
                 "keys" => {
                     settings["keys"] = m["value"].clone();
-                    keys = bind(main, &settings["keys"]);
+                    keys = bind(main, &settings["keys"], &shots.config.key);
                     shots = AutoShot::new(shots.config.clone());
                 }
                 "shots" | "toggleShots" if index == 0 => {
@@ -840,7 +956,7 @@ unsafe fn start() -> Result<()> {
                         settings["auto"] = json!(false)
                     }
                 }
-                "mini" => {
+                "mini" if overview.is_none() => {
                     let _ = ShowWindow(
                         mini,
                         if IsWindowVisible(mini).as_bool() {
@@ -919,7 +1035,7 @@ unsafe fn start() -> Result<()> {
                     | "toggleShots"
             ) {
                 let next = settings["size"].as_i64().unwrap_or(380).clamp(260, 800) as i32;
-                if next != size {
+                if next != size && overview.is_none() {
                     size = next;
                     let _ = SetWindowPos(
                         mini,
@@ -960,7 +1076,7 @@ unsafe fn start() -> Result<()> {
             post(&board, &json!({"event":"mini","visible":visible}));
         }
         if active {
-            let click = pass || (settings["auto"] == true && in_game());
+            let click = overview.is_some() || pass || (settings["auto"] == true && in_game());
             let style = GetWindowLongPtrW(mini, GWL_EXSTYLE);
             let mask = WS_EX_TRANSPARENT.0 as isize;
             let next = if click { style | mask } else { style & !mask };
@@ -988,5 +1104,19 @@ pub fn run() {
                 MB_ICONERROR,
             );
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hold_overview() {
+        let f7 = (VK_F7.0 as u32) << 16;
+        let ctrl = f7 | MOD_CONTROL.0;
+        assert!(Overview::held(f7, |k| k == VK_F7.0 as i32));
+        assert!(Overview::held(ctrl, |_| true));
+        assert!(!Overview::held(ctrl, |k| k == VK_F7.0 as i32));
+        assert!(!Overview::held(ctrl, |k| k == VK_CONTROL.0 as i32));
+        assert!(!Overview::held(f7, |_| false));
     }
 }

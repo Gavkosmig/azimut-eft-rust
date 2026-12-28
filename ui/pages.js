@@ -244,7 +244,7 @@ function keyPage() {
           roomRow(s, s.i, true) +
           '<div class="actions">' +
           btn('inspect:' + s.i, icon('focus', 15) + 'На карте', 'outlined') +
-          btn('room:' + s.i, S.rooms.includes(m.id + '/' + s.i) ? 'Убрать' : 'В маршрут', 'soft') +
+          btn('room:' + s.i, roomActive(s.i) ? 'Убрать' : 'В маршрут', 'soft') +
           '</div></div>',
       )
       .join('') || '<p class="empty">Нет подходящих дверей на этой карте.</p>') +
@@ -617,6 +617,7 @@ function preferences() {
       'Тайники',
       'Поиск лута',
       'Автоскрин вкл. / выкл.',
+      'Быстрый обзор · удерживать',
     ];
   const range = (k, t, from, to, n, suffix) =>
     '<label class="pref">' +
@@ -860,7 +861,7 @@ document.addEventListener(
       return;
     }
     if (e.code.startsWith('Key') || e.code.startsWith('Digit')) vk = e.code.slice(-1);
-    let keys = Array.from({ length: 9 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
+    let keys = Array.from({ length: 10 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
     let text =
       vk === 'DELETE'
         ? ''
