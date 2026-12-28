@@ -309,6 +309,37 @@ if (location.search === '?mode=0') {
     check($('#detail').innerText.includes('Вернуть в план'), 'completed');
     action('restore:' + id);
     check(S.active.includes(id), 'restore');
+    check(!!$('[data-a="character:seasonal"]'), 'seasonal journal selector');
+    if ($('[data-a="character:seasonal"]')) {
+      action('check:' + id + ':0');
+      action('check:pack-test');
+      action('finish:657315df034d76585f032e01');
+      $('[data-a="character:seasonal"]').click();
+      check(S.character === 'seasonal' && !questLog().active.length && !questLog().done.length &&
+        !questLog().checked.length, 'new seasonal character has no quest progress');
+      action('track:657315df034d76585f032e01');
+      action('check:657315df034d76585f032e01:0');
+      action('finish:' + id);
+      check(await waitFor(() => plan.order?.some(x => x.id === '657315df034d76585f032e01:1')) &&
+        !plan.order.some(x => x.id === '657315df034d76585f032e01:0'), 'plan uses seasonal goals');
+      await snap('season');
+      $('[data-a="character:main"]').click();
+      check(questLog().active.includes(id) && questLog().done.includes('657315df034d76585f032e01') &&
+        questLog().checked.includes(id + ':0') && questLog().checked.includes('pack-test') &&
+        !questLog().checked.includes('657315df034d76585f032e01:0'), 'main journal and pack preserved');
+      check(await waitFor(() => plan.order?.length === 0), 'old quest markers removed from route');
+      action('character:seasonal');
+      check(questLog().done.includes(id) && questLog().active.length === 1 &&
+        questLog().checked.length === 1, 'seasonal progress retained');
+      action('character:main');
+      action('check:' + id + ':0');
+      action('check:pack-test');
+      action('restore:657315df034d76585f032e01');
+      action('track:657315df034d76585f032e01');
+      action('select:' + id);
+      term = 'рыболовные снасти';
+      renderPage();
+    }
     await snap('journal');
     $('.quest-actions [data-a^="showGoal:"]').click();
     check(
@@ -631,6 +662,30 @@ if (location.search === '?mode=0') {
     post('raidFixture');
     await waitFor(() => m.id === 'customs' && !S.start);
     check(m.id === 'customs' && !S.start && !S.visited.length && S.active.join() === savedTasks.join(), 'new raid keeps tasks and switches map');
+    check(remaining() > 2095 && remaining() <= 2100 && raid.estimated, 'confirmed Customs raid starts estimated 35 minute clock');
+    if (raid.estimated) {
+      action('clock');
+      await snap('autotimer');
+      $('#correction').value = '18:60';
+      action('timer:correct');
+      check(raid.estimated && remaining() > 2000, 'reject invalid seconds');
+      $('#correction').value = '18:23';
+      action('timer:correct');
+      check(!raid.estimated && remaining() === 1103, 'correct raid clock to exact time');
+      action('timer:pause');
+      action('clock');
+      $('#correction').value = '09:05';
+      action('timer:correct');
+      check(raid.left === 545 && !raid.end, 'adjusting a paused timer keeps it paused');
+      action('timer:reset');
+      openPage('gear');
+      $('[data-a="autoTimer"]').click();
+      receive({event:'raidStart', map:'customs', minutes:35, startedAt:Date.now()});
+      check(!raid.end && raid.left === null, 'automatic timer can be disabled independently');
+      openPage('gear');
+      $('[data-a="autoTimer"]').click();
+      openPage('map');
+    }
     S.active = [];
     if (miniOpen) post('mini');
     check(await waitFor(()=>!miniOpen), 'hide mini before quick look');

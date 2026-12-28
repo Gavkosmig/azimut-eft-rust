@@ -355,7 +355,7 @@ function nearbyPhoto(p) {
   if (!S.nearPhotos || !inMap(p) || replaying || preview || picking || page !== 'map') return '';
   let nearest, distance = 35;
   for (const goal of plan.order || []) {
-    if (!photos[goal.id] || S.checked.includes(goal.id)) continue;
+    if (!photos[goal.id] || questLog().checked.includes(goal.id)) continue;
     for (const point of goal.points) {
       const d = Math.hypot(p[0] - point[0], p[1] - point[1]);
       if (d <= distance) {

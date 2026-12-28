@@ -26,30 +26,35 @@ pub fn installed_logs() -> Option<PathBuf> {
     (!dir.is_empty()).then(|| PathBuf::from(dir).join("Logs"))
 }
 
-fn location(name: &str) -> Option<&'static str> {
+// Map ID and nominal PvP duration in minutes (json.tarkov.dev/regular/maps,
+// raidDuration). Both Factory variants use the same artwork.
+type Raid = (&'static str, u8);
+
+fn location(name: &str) -> Option<Raid> {
     Some(match name.to_ascii_lowercase().as_str() {
-        "bigmap" => "customs",
-        "factory4_day" | "factory4_night" => "factory",
-        "rezervbase" => "reserve",
-        "sandbox" | "sandbox_high" => "ground-zero",
-        "tarkovstreets" => "streets-of-tarkov",
-        "interchange" => "interchange",
-        "lighthouse" => "lighthouse",
-        "woods" => "woods",
-        "shoreline" => "shoreline",
-        "terminal" => "terminal",
+        "bigmap" => ("customs", 35),
+        "factory4_day" => ("factory", 20),
+        "factory4_night" => ("factory", 25),
+        "rezervbase" => ("reserve", 40),
+        "sandbox" | "sandbox_high" => ("ground-zero", 30),
+        "tarkovstreets" => ("streets-of-tarkov", 40),
+        "interchange" => ("interchange", 40),
+        "lighthouse" => ("lighthouse", 40),
+        "woods" => ("woods", 35),
+        "shoreline" => ("shoreline", 45),
+        "terminal" => ("terminal", 50),
         _ => return None,
     })
 }
 
 #[derive(Default)]
 struct Session {
-    pending: Option<(&'static str, String)>,
+    pending: Option<(Raid, String)>,
     last: String,
 }
 
 impl Session {
-    fn read(&mut self, text: &str) -> Option<&'static str> {
+    fn read(&mut self, text: &str) -> Option<Raid> {
         let mut started = None;
         for line in text.lines() {
             let Some((_, event)) = line.split_once("|application|") else {
@@ -130,7 +135,7 @@ impl Watch {
         watch
     }
 
-    pub fn poll(&mut self) -> Option<&'static str> {
+    pub fn poll(&mut self) -> Option<Raid> {
         let stamp = fs::metadata(&self.root).ok()?.modified().ok()?;
         if self.stamp != Some(stamp) {
             let newest = latest(&self.root, true).unwrap_or_else(|| self.root.clone());
@@ -205,16 +210,39 @@ mod tests {
     const START: &str = "12:02|Info|application|GameStarted:285.03(285.03)\n";
 
     #[test]
+    fn durations_follow_the_session_variant() {
+        for (code, map, minutes) in [
+            ("factory4_day", "factory", 20),
+            ("factory4_night", "factory", 25),
+            ("Sandbox", "ground-zero", 30),
+            ("Sandbox_high", "ground-zero", 30),
+            ("bigmap", "customs", 35),
+            ("Woods", "woods", 35),
+            ("Lighthouse", "lighthouse", 40),
+            ("RezervBase", "reserve", 40),
+            ("TarkovStreets", "streets-of-tarkov", 40),
+            ("Interchange", "interchange", 40),
+            ("Shoreline", "shoreline", 45),
+            ("Terminal", "terminal", 50),
+        ] {
+            let mut s = Session::default();
+            let log = format!("{CREATE}{START}").replace("bigmap", code);
+            assert_eq!(s.read(&log), Some((map, minutes)));
+            assert_eq!(s.read(&log), None, "reconnect must not restart clock");
+        }
+    }
+
+    #[test]
     fn only_a_confirmed_new_supported_raid_changes_the_map() {
         let mut state = Session::default();
         assert_eq!(state.read(START), None);
         assert_eq!(state.read(CREATE), None);
         assert_eq!(state.read("|application|GameCreated:10\n"), None);
-        assert_eq!(state.read(START), Some("customs"));
+        assert_eq!(state.read(START), Some(("customs", 35)));
         assert_eq!(state.read(&format!("{CREATE}{START}")), None);
         assert_eq!(
             state.read(&format!("{CREATE}{START}").replace("ABC123", "XYZ654")),
-            Some("customs")
+            Some(("customs", 35))
         );
         state.read(CREATE);
         state.read(&CREATE.replace("bigmap", "laboratory"));
@@ -224,7 +252,7 @@ mod tests {
         assert_eq!(state.read(START), None);
         assert_eq!(
             state.read(&format!("{CREATE}{START}").replace("bigmap", "Sandbox_high")),
-            Some("ground-zero")
+            Some(("ground-zero", 30))
         );
     }
 
@@ -247,7 +275,7 @@ mod tests {
         write!(out, "{}", START.trim_end()).unwrap();
         assert_eq!(watch.poll(), None);
         writeln!(out).unwrap();
-        assert_eq!(watch.poll(), Some("customs"));
+        assert_eq!(watch.poll(), Some(("customs", 35)));
         assert_eq!(watch.poll(), None);
         drop(out);
         fs::write(
@@ -255,7 +283,7 @@ mod tests {
             format!("{CREATE}{START}").replace("bigmap", "Woods"),
         )
         .unwrap();
-        assert_eq!(watch.poll(), Some("woods"));
+        assert_eq!(watch.poll(), Some(("woods", 35)));
         fs::remove_file(folder.join("game application_001.log")).unwrap();
         assert_eq!(watch.poll(), None, "older log must not restart a raid");
         let next = root.join("log_2026.02");
@@ -265,7 +293,7 @@ mod tests {
             format!("{CREATE}{START}").replace("ABC123", "LAST01"),
         )
         .unwrap();
-        assert_eq!(watch.poll(), Some("customs"));
+        assert_eq!(watch.poll(), Some(("customs", 35)));
         fs::remove_dir_all(&next).unwrap();
         assert_eq!(watch.poll(), None);
         fs::remove_dir_all(&root).unwrap();

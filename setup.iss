@@ -1,13 +1,13 @@
 [Setup]
 AppId={{FC01815D-8974-461C-AF77-E45D0C224519}
 AppName=Азимут Rust
-AppVersion=1.7.0
+AppVersion=1.8.0
 AppPublisher=Gavkosmig
 DefaultDirName={localappdata}\Programs\AzimutRust
 PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 OutputDir=dist
-OutputBaseFilename=Azimut-Rust-1.7.0-Setup
+OutputBaseFilename=Azimut-Rust-1.8.0-Setup
 UninstallDisplayIcon={app}\AzimutRust.exe
 SetupIconFile=assets\Navigator.ico
 Compression=lzma2

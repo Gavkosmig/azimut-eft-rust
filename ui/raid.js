@@ -15,6 +15,7 @@ function clockBadge() {
   if (mini && !raid.end && raid.left === null) return '';
   const content =
     icon(raid.left === null ? 'clock' : 'pause', 16) +
+    (raid.estimated ? '≈' : '') +
     '<span id="seconds">' +
     timeText(remaining()) +
     '</span><span id="evac" hidden></span>';
@@ -33,7 +34,13 @@ function clockMenu() {
           S.minutes +
           '"></label>' +
           btn('timer:start', 'Запустить', 'primary wide spaced')
-        : '<div class="actions">' +
+        : (raid.estimated
+            ? '<small>Оценка по локации. При позднем входе или игре за Дикого сверьте остаток с EFT.</small>'
+            : '') +
+          '<div class="between"><label for="correction">Осталось в игре</label>' +
+          '<input id="correction" type="text" maxlength="6" placeholder="ММ:СС" value="' +
+          timeText(remaining()) + '">' + btn('timer:correct', 'Задать', 'soft') + '</div>' +
+          '<div class="actions">' +
           (remaining()
             ? raid.end
               ? btn('timer:pause', 'Пауза', 'outlined wide')
@@ -61,8 +68,15 @@ function timerAction(v) {
     S.minutes = field.valueAsNumber;
     save();
     raid = { end: now + S.minutes * 60000, left: null };
-  } else if (v === 'pause') raid = { end: 0, left: remaining(now) };
-  else if (v === 'resume') raid = { end: now + raid.left * 1000, left: null };
+  } else if (v === 'correct') {
+    const time = /^(\d{1,3}):([0-5]\d)$/.exec($('#correction').value.trim());
+    const seconds = time && Number(time[1]) * 60 + Number(time[2]);
+    if (!seconds || seconds > 7200) return toast('Введите время от 00:01 до 120:00');
+    raid = raid.left !== null
+      ? { end: 0, left: seconds }
+      : { end: now + seconds * 1000, left: null };
+  } else if (v === 'pause') raid = { ...raid, end: 0, left: remaining(now) };
+  else if (v === 'resume') raid = { ...raid, end: now + raid.left * 1000, left: null };
   else raid = { end: 0, left: null };
   popup();
   redraw();

@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.7.0', auto: true },
+  updates = { state: 'idle', current: '1.8.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -350,6 +350,11 @@ function redraw() {
 function save() {
   send('save', { profile: S });
 }
+// Keep the original journal at the root so existing profiles require no conversion.
+const characters = { main: 'Основной', seasonal: 'Сезонный' };
+function questLog(character = S.character) {
+  return character === 'seasonal' ? S.seasonal : S;
+}
 function update() {
   if (!m || mini) return;
   if (!$('#float [data-a^="timer:"], #playerOffset:focus, #float [data-a^="destination:"], #float .doorMeta, #float .doorRow')) popup();
@@ -359,12 +364,13 @@ function update() {
 function requestPlan() {
   let f = fix();
   send('plan', {
+    character: S.character,
     request: {
       map: S.map,
       roads: S.roads,
-      active: S.active,
-      done: S.done,
-      checked: S.checked,
+      active: questLog().active,
+      done: questLog().done,
+      checked: questLog().checked,
       rooms: S.rooms,
       visited: S.visited,
       start: S.start,
@@ -376,13 +382,16 @@ function requestPlan() {
     },
   });
 }
-function beginRaid(id) {
+function beginRaid(start) {
+  const id = start?.map;
   raidNumber++;
   stopReplay();
   popup();
   $('#photoDialog').close();
   picking = false;
-  raid = { end: 0, left: null };
+  raid = S.autoTimer && start
+    ? { end: start.startedAt + start.minutes * 60000, left: null, estimated: true }
+    : { end: 0, left: null };
   preview = null;
   track = live = [];
   members = [];
@@ -517,8 +526,8 @@ function panel() {
   let prev = $('#panel .scroll')?.scrollTop || 0;
   let order = plan.order || [],
     items = Object.values(plan.items || {}),
-    count = items.filter((s) => S.checked.includes(s.id)).length,
-    goals = cat.quests.filter((q) => S.active.includes(q.id));
+    count = items.filter((s) => questLog().checked.includes(s.id)).length,
+    goals = cat.quests.filter((q) => questLog().active.includes(q.id));
   let start = fix() || S.start,
     body = '',
     foot = '';
@@ -557,7 +566,7 @@ function panel() {
         '<div class="list">' +
         order
           .map((q, i) => {
-            let ready = q.needs.length && q.needs.every((id) => S.checked.includes(id));
+            let ready = q.needs.length && q.needs.every((id) => questLog().checked.includes(id));
             return (
               '<div class="row" data-a="focus:' +
               i +
@@ -648,7 +657,7 @@ function panel() {
       item: 'Взять с собой',
     };
     for (let [k, label] of Object.entries(labels)) {
-      let group = items.filter((s) => s.kind === k && (!rest || !S.checked.includes(s.id)));
+      let group = items.filter((s) => s.kind === k && (!rest || !questLog().checked.includes(s.id)));
       if (!group.length) continue;
       body +=
         cap(label) +
@@ -697,7 +706,8 @@ function panel() {
   $('#panel').innerHTML =
     '<div class="panelhead"><div class="between"><h2>' +
     title +
-    '</h2>' +
+    '</h2>' + (S.character === 'seasonal'
+      ? btn('page:tasks', 'Сезонный', 'seasonTag', 'Переключить персонажа в журнале') : '') +
     ib('new', 'refresh', 'Новый рейд', 'soft') +
     '</div>' +
     tabs('tab', { route: 'Маршрут', pack: 'Сборы', goals: 'Цели' }, tab) +
@@ -709,7 +719,7 @@ function panel() {
   $('#panel .scroll').scrollTop = prev;
 }
 function checkRow(id, name, text, link) {
-  let done = S.checked.includes(id);
+  let done = questLog().checked.includes(id);
   return (
     '<div class="row ' +
     (done ? 'taken' : '') +
@@ -826,7 +836,7 @@ function showGoal(id, loc, goalId) {
     update();
   }
   selectedItem = '';
-  const next = points.findIndex((pt) => pt.goals.some((o) => !S.checked.includes(o.id)));
+  const next = points.findIndex((pt) => pt.goals.some((o) => !questLog().checked.includes(o.id)));
   preview = { quest, points, index: Math.max(0, next), query };
   stepGoal(0);
 }
@@ -1090,12 +1100,12 @@ function action(a) {
       break;
     case 'complete': {
       let o = plan.order[v];
-      toggle(o.kind === 'room' ? S.visited : S.checked, o.id);
+      toggle(o.kind === 'room' ? S.visited : questLog().checked, o.id);
       update();
       break;
     }
     case 'check':
-      toggle(S.checked, v);
+      toggle(questLog().checked, v);
       update();
       if (page === 'tasks') renderPage();
       break;
@@ -1110,7 +1120,7 @@ function action(a) {
       openPage('tasks');
       term = query;
       selected = quest.id;
-      if (mode === 'done' && !S.done.includes(selected)) mode = 'all';
+      if (mode === 'done' && !questLog().done.includes(selected)) mode = 'all';
       if (trader !== quest.trader) trader = '';
       renderPage();
       $('#left .active')?.scrollIntoView({ block: 'nearest' });
@@ -1191,7 +1201,7 @@ document.addEventListener('keydown', (e) => {
 function receive(msg) {
   switch (msg.event) {
     case 'raidStart':
-      if (!mini && cat.maps.some(loc => loc.id === msg.map)) beginRaid(msg.map);
+      if (!mini && cat.maps.some(loc => loc.id === msg.map)) beginRaid(msg);
       break;
     case 'update': {
       const ready = msg.state === 'ready' && updates.state !== 'ready';
@@ -1202,15 +1212,17 @@ function receive(msg) {
       break;
     }
     case 'import': {
+      const log = questLog(msg.character);
       const known = new Set(cat.quests.map((q) => q.id)),
         goals = new Set(cat.quests.flatMap((q) => q.goals.map((o) => o.id)));
-      S.done = [...new Set([...S.done, ...msg.done.filter((id) => known.has(id))])];
-      S.active = [...new Set([...S.active, ...msg.active.filter((id) => known.has(id))])].filter(
-        (id) => !S.done.includes(id),
+      log.done = [...new Set([...log.done, ...msg.done.filter((id) => known.has(id))])];
+      log.active = [...new Set([...log.active, ...msg.active.filter((id) => known.has(id))])].filter(
+        (id) => !log.done.includes(id),
       );
-      S.checked = [...new Set([...S.checked, ...msg.checked.filter((id) => goals.has(id))])];
+      log.checked = [...new Set([...log.checked, ...msg.checked.filter((id) => goals.has(id))])];
       update();
-      toast('Журнал объединён · в плане ' + S.active.length + ' · выполнено ' + S.done.length);
+      if (page === 'tasks') renderPage();
+      toast('Журнал объединён · в плане ' + log.active.length + ' · выполнено ' + log.done.length);
       break;
     }
     case 'init':
@@ -1235,6 +1247,9 @@ function receive(msg) {
         tilt: 50,
         yaw: 0,
         minutes: 40,
+        autoTimer: true,
+        character: 'main',
+        seasonal: { active: [], done: [], checked: [] },
         layers: ['lock', 'cache', 'goal', 'exit', 'route', 'trail'],
         rooms: [],
         visited: [],
@@ -1335,7 +1350,7 @@ function receive(msg) {
       }
       break;
     case 'plan':
-      if (msg.map === m.id) {
+      if (msg.map === m.id && msg.character === S.character) {
         plan = msg.plan;
         redraw();
       }

@@ -65,6 +65,8 @@ function renderPage() {
     '</div><h1>' +
     title +
     '</h1></div>' +
+    (page === 'tasks' ? '<div class="characters" role="group" aria-label="Персонаж">' +
+      tabs('character', characters, S.character) + '</div>' : '') +
     btn('page:map', icon('back') + 'К карте', 'outlined') +
     '</div>' +
     view;
@@ -99,7 +101,7 @@ function journal() {
       (!trader || trader === q.trader) &&
       (!near || q.goals.some((o) => o.maps.includes(m.id) || o.points[m.id])),
   );
-  let status = (q) => (S.done.includes(q.id) ? 'done' : S.active.includes(q.id) ? 'active' : 'all');
+  let status = (q) => (questLog().done.includes(q.id) ? 'done' : questLog().active.includes(q.id) ? 'active' : 'all');
   let list = filtered.filter((q) => (mode === 'all' ? status(q) !== 'done' : status(q) === mode));
   const traders = [...new Set(cat.quests.map((q) => q.trader))].sort();
   const q = list.find((x) => x.id === selected) || list[0];
@@ -115,8 +117,8 @@ function journal() {
       'mode',
       {
         all: 'Каталог',
-        active: 'В плане · ' + S.active.length,
-        done: 'Выполнено · ' + S.done.length,
+        active: 'В плане · ' + questLog().active.length,
+        done: 'Выполнено · ' + questLog().done.length,
       },
       mode,
     ) +
@@ -174,7 +176,7 @@ function journal() {
     q.goals
       .map((o) => {
         let points = goalMaps(o);
-        let done = S.checked.includes(o.id);
+        let done = questLog().checked.includes(o.id);
         let why = o.maps.map(mapName).filter(Boolean).join(' · ') || 'Без привязки к карте';
         return (
           '<div class="row ' +
@@ -655,7 +657,10 @@ function preferences() {
     shotCard() +
     '<div class="card"><h3>Начало рейда</h3>' +
     btn('raidConfig:toggle', 'Распознавать по журналу EFT' + tick(cfg.detectRaid !== false), 'pref wide') +
-    '<small>При старте нового рейда Азимут выберет карту и сбросит путь, посещения и таймер. Задания сохранятся.</small>' +
+    '<small>При старте рейда Азимут выберет карту, сбросит путь и посещения. Задания сохранятся.</small>' +
+    btn('autoTimer', 'Запускать таймер по локации' + tick(S.autoTimer), 'pref wide') +
+    '<small>' + (cfg.detectRaid === false ? 'Для автозапуска включите распознавание рейда.' :
+      'Время примерное. Нажмите на таймер, чтобы сверить его с игрой.') + '</small>' +
     '<p class="logPath">' + (W.logsFound ? esc(W.logs) : 'Укажите папку Logs установленной игры') + '</p>' +
     '<div class="actions">' + btn('raidConfig:folder', 'Выбрать Logs', 'outlined') +
     (cfg.logs ? btn('raidConfig:auto', 'Найти автоматически', 'soft') : '') +
@@ -667,7 +672,7 @@ function preferences() {
     btn('folder', 'Сменить папку', 'outlined') +
     btn('archive', 'Убрать все…', 'outlined warn') +
     '</div><small class="spaced">Распознаются PNG с координатами в имени. Снимки перемещаются в подпапку «Корзина Азимута».</small></div><div class="card"><h3>Перенос прогресса</h3><p>Добавить задания и отметки из установленного Азимута 1.2.0.</p>' +
-    btn('import', 'Импортировать журнал', 'outlined') +
+    btn('import', 'Импорт в профиль «' + characters[S.character] + '»', 'outlined') +
     '</div></div>' +
     '<div><div class="card" id="updates">' +
     updateCard() +
@@ -747,10 +752,22 @@ function pageAction(k, v) {
     case 'import':
       if (
         confirm(
-          'Объединить отметки заданий с профилем установленного Азимута 1.2.0? Выполненные задания получат приоритет. Исходный профиль не изменится.',
+          'Добавить задания из Азимута 1.2.0 в профиль «' + characters[S.character] + '»? Выполненные задания получат приоритет. Исходный профиль не изменится.',
         )
       )
-        send('import');
+        send('import', { character: S.character });
+      return;
+    case 'character':
+      if (!Object.hasOwn(characters, v) || S.character === v) return;
+      S.character = v;
+      selected = term = trader = '';
+      mode = 'all';
+      near = rest = false;
+      plan = {};
+      redraw();
+      update();
+      renderPage();
+      for (const el of document.querySelectorAll('#left, #detail')) el.scrollTop = 0;
       return;
     case 'select':
       selected = v;
@@ -765,18 +782,18 @@ function pageAction(k, v) {
       near = !near;
       break;
     case 'track':
-      toggle(S.active, v);
+      toggle(questLog().active, v);
       update();
       break;
     case 'finish':
-      S.active = S.active.filter((id) => id !== v);
-      if (!S.done.includes(v)) S.done.push(v);
+      questLog().active = questLog().active.filter((id) => id !== v);
+      if (!questLog().done.includes(v)) questLog().done.push(v);
       update();
       toast('Задание перенесено в «Выполнено»');
       break;
     case 'restore':
-      S.done = S.done.filter((id) => id !== v);
-      if (!S.active.includes(v)) S.active.push(v);
+      questLog().done = questLog().done.filter((id) => id !== v);
+      if (!questLog().active.includes(v)) questLog().active.push(v);
       mode = 'active';
       selected = v;
       update();
@@ -840,8 +857,9 @@ function pageAction(k, v) {
     case 'raidConfig':
       send('raidConfig', {action: v});
       return;
+    case 'autoTimer':
     case 'nearPhotos':
-      S.nearPhotos = !S.nearPhotos;
+      S[k] = !S[k];
       save();
       redraw();
       break;

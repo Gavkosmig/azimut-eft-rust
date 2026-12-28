@@ -620,11 +620,15 @@ unsafe fn start() -> Result<()> {
                 PostQuitMessage(1)
             }
             if board_ready && tick % 4 == 0 {
-                if let Some(id) = watcher.as_mut().and_then(raid::Watch::poll) {
+                if let Some((id, minutes)) = watcher.as_mut().and_then(raid::Watch::poll) {
                     if catalog.map(id).is_some() {
+                        let started_at = feed::now();
                         // Keep a first screenshot made between the game starting and our poll.
-                        raid_since = Some((id, feed::now().saturating_sub(1500)));
-                        post(&board, &json!({"event":"raidStart","map":id}));
+                        raid_since = Some((id, started_at.saturating_sub(1500)));
+                        post(
+                            &board,
+                            &json!({"event":"raidStart","map":id,"minutes":minutes,"startedAt":started_at}),
+                        );
                     }
                 }
             }
@@ -816,7 +820,7 @@ unsafe fn start() -> Result<()> {
                             map = r.map.clone();
                             post(
                                 &board,
-                                &json!({"event":"plan","map":map,"plan":catalog.plan(&r)}),
+                                &json!({"event":"plan","map":map,"character":m["character"],"plan":catalog.plan(&r)}),
                             );
                         }
                     }
@@ -925,7 +929,7 @@ unsafe fn start() -> Result<()> {
                             };
                             post(
                                 &board,
-                                &json!({"event":"import","active":ids(6),"done":ids(16),"checked":ids(13)}),
+                                &json!({"event":"import","character":m["character"],"active":ids(6),"done":ids(16),"checked":ids(13)}),
                             );
                         } else {
                             toast(&board, "Профиль установленного Азимута 1.2.0 не найден")

@@ -463,7 +463,7 @@ body.mini .countdown {
   padding: 7px 10px;
   pointer-events: none;
 }
-#minutes { width: 85px; }
+#minutes, #correction { width: 85px; }
 #evac {
   border-left: 1px solid #ffffff36;
   padding-left: 8px;
@@ -791,6 +791,11 @@ body.mini #evac { font-size: 11px; }
 .toolbar .tabs {
   margin: 0;
 }
+.characters { margin-left: auto; }
+.characters .tabs { margin: 0; }
+.characters .tabs button { padding: 0 15px; }
+.characters .tabs .active, .seasonTag { background: #354426; color: var(--accent); }
+.seasonTag { margin-left: auto; font-size: 12px; min-height: 27px; padding: 0 9px; }
 .toolbar input {
   flex: 1;
   min-width: 140px;
