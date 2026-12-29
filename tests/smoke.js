@@ -33,6 +33,24 @@ if (location.search === '?mode=0') {
     hasFolder = true;
     header();
     await snap('board');
+    const gates = () => hits.filter(h => h.type === 'transit');
+    check(S.layers.includes('transit') && gates().length === 4, 'four Customs transits enabled in 2D');
+    const gate = gates().find(h => h.name.includes('Берег'));
+    if (gate) {
+      drag = {moved:false,orbit:false};
+      canvas.onpointerup({offsetX:gate.x,offsetY:gate.y});
+      check($('#float').textContent.includes('Берег') && !$('#float [data-a^="setExit:"]'), 'transit card is not an extract');
+      popup();
+    }
+    action('layer:exit');
+    await sleep(100);
+    check(gates().length === 4 && !hits.some(h => h.type === 'exit'), 'transits independent of extracts');
+    action('layer:transit');
+    await sleep(100);
+    check(!gates().length, 'hide transits');
+    action('layer:exit');
+    action('layer:transit');
+    await sleep(100);
     check(hits.some(h => h.doors?.length > 1), 'door clusters at district scale');
     check(!hits.some(h => h.type === 'cache'), 'caches stay hidden at district scale');
     const stack = hits.find(h => h.doors?.length > 1);
@@ -77,6 +95,7 @@ if (location.search === '?mode=0') {
     action('view3d');
     action('layer:heat');
     await waitFor(() => scene?.frames || sceneUnavailable);
+    check(gates().length === 4, 'transits projected in 3D');
     check(
       S.view3d && gl?.getContextAttributes().depth && scene?.count > 6 && !!heatImage,
       'GPU geometry and heat',
@@ -544,8 +563,10 @@ if (location.search === '?mode=0') {
     switchMap('terminal');
     await sleep(360);
     check(m.id === 'terminal' && plan.order.length === 0, 'terminal');
+    check(!gates().length, 'no stale transits on Terminal');
     switchMap('customs');
     await sleep(400);
+    await snap('miniTransits', true);
     post('fixture');
     await sleep(1800);
     check(fix()?.p[0] === 150 && fix()?.h > 1.5, 'screenshot and heading');

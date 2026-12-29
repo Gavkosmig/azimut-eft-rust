@@ -1,9 +1,9 @@
-Азимут Rust 2.0.0 • Gavkosmig
+Азимут Rust 2.1.0 • Gavkosmig
 Original application and offline data snapshot: https://github.com/Gavkosmig/azimut-eft/tree/v1.2.0
 Location artwork and interior layers: Shebuka and contributors, https://github.com/the-hideout/tarkov-dev-svg-maps
 Rasterized and cropped in Azimut EFT, recolored at runtime. Map artwork is licensed under CC BY-NC-SA 4.0. See assets/maps/LICENSE.md, assets/maps/CREDITS.txt and assets/FloorCredits.txt.
 Quest, item, price and map data: https://json.tarkov.dev/regular/
-Hazard outlines, approximate boss areas, key durability, objective references and OCR aliases use offline Tarkov.dev PvP snapshots (maps, maps_ru, maps_en, tasks, tasks_en, items and items_en). Local text recognition uses Windows.Media.Ocr.
+Transit locations, hazard outlines, approximate boss areas, key durability, objective references and OCR aliases use offline Tarkov.dev PvP snapshots (maps, maps_ru, maps_en, tasks, tasks_en, items and items_en). Local text recognition uses Windows.Media.Ocr.
 Optional quest photo references: https://tarkov.help/ru/quest/shooting-cans and related Tarkov.help guides. Images are loaded from cdn.tarkov.help on demand and are not included in the distribution.
 Escape from Tarkov is a trademark of Battlestate Games. This is an independent companion application.
 Microsoft Edge WebView2Loader.dll is supplied with the webview2-com-sys crate. Microsoft Edge WebView2 SDK terms: https://www.nuget.org/packages/Microsoft.Web.WebView2/License

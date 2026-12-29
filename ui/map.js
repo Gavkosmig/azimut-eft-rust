@@ -8,6 +8,7 @@ const colors = {
   cache: '#94c4ef',
   spawn: '#f69691',
   exit: '#7be2bc',
+  transit: '#66e5ff',
   goal: '#d1f87b',
   loot: '#ddabff',
   mine: '#ff665f',
@@ -931,7 +932,7 @@ canvas.onpointerup = (e) => {
     const room = plan.order[+o.id.slice(1)];
     action('door:' + room.id.split('/')[1]);
   }
-  else if (o && !mini) inspect(o);
+  else if (o && (!mini || o.type === 'transit')) inspect(o);
 };
 new ResizeObserver(() => {
   if (m && canvas.clientWidth && canvas.clientHeight && (S.autoZoom || S.view3d && S.autoYaw)) fitTeam();

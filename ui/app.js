@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '2.0.0', auto: true },
+  updates = { state: 'idle', current: '2.1.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -71,6 +71,7 @@ const titles = {
   spawn: 'Спавны',
   exit: 'Выходы',
   goal: 'Задания',
+  transit: 'Переходы',
   route: 'Маршрут',
   trail: 'Пройденный путь',
   heat: 'Тепловая карта ЧВК',
@@ -802,9 +803,13 @@ function layerMenu() {
       btn('nav:edgePeers', tick(S.edgePeers) + 'Стрелки напарников по краям', 'wide') +
       camera +
       Object.entries(titles)
-        .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) +
-          (zoneCount(k) == null ? v : '<span style="color:'+colors[k]+'">●</span>' +
-            v + ' · ' + (zoneCount(k) || 'нет данных')), 'wide'))
+        .map(([k, v]) => {
+          const count = k === 'transit' ? (transits[m.id]?.length || 0) : zoneCount(k);
+          const symbol = k === 'transit' ? '❯❯' : '●';
+          return btn('layer:' + k, tick(S.layers.includes(k)) +
+            (count == null ? v : '<span style="color:'+colors[k]+'">' + symbol + '</span>' +
+              v + ' · ' + (count || 'нет данных')), 'wide');
+        })
         .join('') +
       '<div class="hint">Предупреждения до 30 м по последнему снимку, без учёта высоты. Зоны могут быть неполными. Боссы и тепловая карта показывают возможные места появления и направления движения.</div>' +
       cap('Режим выходов') +
@@ -1286,6 +1291,10 @@ function receive(msg) {
       if (!S.zoneLayersAdded) {
         S.layers = [...new Set([...S.layers, 'mine', 'sniper', 'boss'])];
         S.zoneLayersAdded = true;
+      }
+      if (!S.transitLayerAdded) {
+        if (!S.layers.includes('transit')) S.layers.push('transit');
+        S.transitLayerAdded = true;
       }
       migrateRooms(S, cat.spots.interchange);
       if (![1.5, 2.5, 4].includes(S.pace)) S.pace = 2.5;

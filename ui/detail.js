@@ -57,7 +57,8 @@ function detailLevel(a) {
 }
 function drawNames(a, detail) {
   const zones = zoneLabels(a, detail);
-  if (!S.landmarks && !zones.length) return;
+  const gates = S.layers.includes('transit') && transits[m.id];
+  if (!S.landmarks && !zones.length && !gates) return;
   const small = mini && !overview;
   const occupied = [];
   for (const r of hudBounds()) {
@@ -71,6 +72,7 @@ function drawNames(a, detail) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const round = small && S.shape === 'round';
+  if (gates) drawTransits(a, gates, occupied, round);
   const names = S.landmarks && buildings[m.id] || [];
   const rooms = [];
   if (S.landmarks && detail === 2) {
