@@ -329,7 +329,9 @@ fn toast(v: &ICoreWebView2, text: &str) {
     post(v, &json!({"event":"toast","text":text}))
 }
 const OVERVIEW: usize = 9;
-const DEFAULT_KEYS: [&str; 10] = ["F8", "F9", "F10", "F11", "", "", "", "", "", "F7"];
+const DEFAULT_KEYS: [&str; 11] = [
+    "F8", "F9", "F10", "F11", "", "", "", "", "", "F7", "Ctrl+F6",
+];
 
 struct Overview {
     rect: RECT,
@@ -587,6 +589,8 @@ unsafe fn start() -> Result<()> {
     let mut loading = false;
     let (tx, rx) = mpsc::channel();
     let mut next_fetch = 0;
+    let (scan_tx, scan_rx) = mpsc::channel::<Value>();
+    let mut scanning = false;
     let mut visible = false;
     let mut overview: Option<Overview> = None;
     let mut board_active = true;
@@ -616,7 +620,11 @@ unsafe fn start() -> Result<()> {
             if board_ready && !qa && updater.poll() {
                 post(&board, &updater.status());
             }
-            if qa && tick > 190 {
+            if let Ok(result) = scan_rx.try_recv() {
+                scanning = false;
+                post(&board, &result);
+            }
+            if qa && tick > 245 {
                 PostQuitMessage(1)
             }
             if board_ready && tick % 4 == 0 {
@@ -681,6 +689,10 @@ unsafe fn start() -> Result<()> {
                     }
                     8 => cmd = "toggleShots",
                     9 => cmd = "overview",
+                    10 => {
+                        show(main);
+                        post(&board, &json!({"event":"key","id":10}))
+                    }
                     _ => post(&board, &json!({"event":"key","id":m["id"]})),
                 }
             }
@@ -835,6 +847,22 @@ unsafe fn start() -> Result<()> {
                     saved = m["profile"].clone();
                     if store(&profile, &saved).is_err() {
                         toast(&board, "Не удалось сохранить профиль")
+                    }
+                }
+                "ocr" | "ocrLatest" if index == 0 => {
+                    if scanning {
+                        post(
+                            &board,
+                            &json!({"event":"ocr","error":"Сканер занят","requestId":m["requestId"]}),
+                        );
+                    } else {
+                        let sender = scan_tx.clone();
+                        let dir = feed.dir.clone();
+                        let request = m.clone();
+                        scanning = true;
+                        std::thread::spawn(move || {
+                            let _ = sender.send(crate::ocr::job(&request, &dir));
+                        });
                     }
                 }
                 "economy" => {

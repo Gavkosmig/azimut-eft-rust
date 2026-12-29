@@ -83,6 +83,9 @@ function timerAction(v) {
 }
 let lastTime, lastEnd, warnedExit;
 function tickClock() {
+  const reading = $('#scanTime');
+  if (+reading?.dataset.end && document.activeElement !== reading)
+    reading.value = timeText(Math.max(0, Math.ceil((+reading.dataset.end - Date.now())/1000)));
   const badge = $('#seconds');
   if (!badge) return;
   const t = remaining();

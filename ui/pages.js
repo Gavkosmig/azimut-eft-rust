@@ -14,6 +14,7 @@ const money = (x) =>
   x > 0 ? Math.round(x).toLocaleString('ru') + ' ₽' : x < 0 ? 'Не продаётся' : 'Нет цены';
 const quote = (x) => quotes[x.id] || [x.price, x.scan, x.avg];
 function openPage(id) {
+  if (page === 'scan' && id !== page) resetScan();
   popup();
   if (id !== 'map') preview = null;
   picking = false;
@@ -26,7 +27,7 @@ function openPage(id) {
   page = id;
   header();
   hud();
-  if (!market && ['loot', 'hide'].includes(id)) send('economy');
+  if (!market && ['loot', 'hide', 'room', 'scan'].includes(id)) send('economy');
   if (id === 'replay') send('recent');
   renderPage();
 }
@@ -45,6 +46,7 @@ function renderPage() {
     tasks: 'Журнал заданий',
     room: 'Комнаты и ключи',
     loot: 'Лут и цены',
+    scan: 'Сканер снимков',
     hide: 'Убежище и покупки',
     gear: 'Настройки',
     replay: 'Архив рейдов',
@@ -53,6 +55,7 @@ function renderPage() {
     tasks: journal,
     room: keyPage,
     loot: lootPage,
+    scan: scanPage,
     hide: projectPage,
     gear: preferences,
     replay: historyPage,
@@ -70,6 +73,7 @@ function renderPage() {
     btn('page:map', icon('back') + 'К карте', 'outlined') +
     '</div>' +
     view;
+  if (page === 'scan') mountScan();
   ['#left', '#detail', '.grid'].forEach((x, i) => {
     if ($(x)) $(x).scrollTop = offsets[i];
   });
@@ -237,6 +241,7 @@ function keyPage() {
   return (
     '<div class="toolbar">' +
     searchBox('Название ключа, комнаты или лута') +
+    btn('prices', icon('refresh', 16) + 'Обновить цены', 'outlined') +
     '<span class="pill">' +
     list.length +
     ' дверей</span></div><div class="grid">' +
@@ -245,6 +250,7 @@ function keyPage() {
         (s) =>
           '<div class="card">' +
           roomRow(s, s.i, true) +
+          keyCard(s) +
           '<div class="actions">' +
           btn('inspect:' + s.i, icon('focus', 15) + 'На карте', 'outlined') +
           btn('room:' + s.i, roomActive(s.i) ? 'Убрать' : 'В маршрут', 'soft') +
@@ -254,29 +260,34 @@ function keyPage() {
     '</div>'
   );
 }
+let keepOnly = false;
 function lootPage() {
   if (!market) return '<p class="empty">Загрузка каталога…</p>';
-  let ids = market.items.filter(
-    (x) => (!starred || S.stars.includes(x.id)) && match(x.name + x.short + x.slug),
+  const needs = keepIndex();
+  const source = keepOnly ? Array.from(needs.keys(), (id) => market.by[id]) : market.items;
+  const ids = source.filter(
+    (x) => x && (!starred || S.stars.includes(x.id)) && match(x.name + x.short + x.slug),
   );
   let score = (x) =>
     (norm(x.short) === norm(term) ? 1e10 : 0) +
     (market.spots[x.id]?.[m.id] ? 1e8 : 0) +
     quote(x)[0] / x.slots;
-  ids.sort((a, b) => score(b) - score(a));
+  if (!keepOnly) ids.sort((a, b) => score(b) - score(a));
   let item = ids.find((x) => x.id === selected) || ids[0];
   let nav =
     '<div class="toolbar">' +
     searchBox('Поиск по названию или сокращению') +
+    btn('keepOnly', 'Не продавай', keepOnly ? 'active' : 'outlined') +
     btn('starred', icon('star', 16) + 'Избранное', starred ? 'active' : 'outlined') +
     btn('prices', icon('refresh', 16) + 'Обновить', 'outlined') +
     '</div>';
   if (!item)
     return (
-      nav + '<div class="empty">Предметов нет. Измените запрос или добавьте предметы в избранное.</div>'
+      nav + '<div class="empty">Предметов нет. Измените запрос или отключите фильтры.</div>'
     );
   let q = quote(item),
     spots = market.spots[item.id] || {};
+  const reasons = keepReasons(item.id, needs);
   let detail =
     '<div class="card"><div class="between"><span class="pill green">' +
     esc(item.short) +
@@ -298,6 +309,12 @@ function lootPage() {
     (q[1] ? new Date(q[1]).toLocaleString('ru') : 'нет данных') +
     (Date.now() - Date.parse(q[1]) > 86400000 ? ' · старше суток' : '') +
     '</small></div>' +
+    (reasons.length
+      ? '<div class="card keepCard"><h3 class="accent">Не продавай · ' +
+        characters[S.character] + '</h3>' +
+        reasons.map((reason) => '<div>' + esc(reason) + '</div>').join('') +
+        '<small>Сверьте с уровнем убежища. Для выбранных покупок указан остаток.</small></div>'
+      : '') +
     cap('Возможные места появления') +
     '<div class="list">' +
     (Object.keys(spots)
@@ -341,6 +358,7 @@ function lootPage() {
             esc(x.short) +
             ' · ' +
             money(quote(x)[0]) +
+            (needs.has(x.id) ? ' · <b class="accent">Не продавай</b>' : '') +
             '</small></div></div>',
         )
         .join('') +
@@ -621,6 +639,7 @@ function preferences() {
       'Поиск лута',
       'Автоскрин вкл. / выкл.',
       'Быстрый обзор · удерживать',
+      'Сканер · последний PNG',
     ];
   const range = (k, t, from, to, n, suffix) =>
     '<label class="pref">' +
@@ -801,6 +820,13 @@ function pageAction(k, v) {
     case 'starred':
       starred = !starred;
       break;
+    case 'keepOnly':
+      keepOnly = !keepOnly;
+      selected = '';
+      break;
+    case 'resetKey':
+      keyDrafts.delete(v);
+      break;
     case 'star':
       toggle(S.stars, v);
       save();
@@ -896,7 +922,7 @@ document.addEventListener(
       return;
     }
     if (e.code.startsWith('Key') || e.code.startsWith('Digit')) vk = e.code.slice(-1);
-    let keys = Array.from({ length: 10 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
+    let keys = Array.from({ length: 11 }, (_, i) => W.config?.keys?.[i] ?? W.keys?.[i] ?? '');
     let text =
       vk === 'DELETE'
         ? ''

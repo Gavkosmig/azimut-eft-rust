@@ -54,7 +54,7 @@ try {
         $html=Get-Content ui/index.html -Raw
         $html.Replace('</body>','<script src="smoke.js"></script></body>') | Set-Content "$qa\ui\index.html" -Encoding utf8NoBOM
         $p=Start-Process -FilePath "$qa\AzimutRust.exe" -WorkingDirectory $qa -PassThru -WindowStyle Hidden -ArgumentList '--smoke'
-        if (!$p.WaitForExit(55000)) {throw "UI test timed out: $qa"}
+        if (!$p.WaitForExit(70000)) {throw "UI test timed out: $qa"}
         $report=Get-Content "$qa\QA\results.json" -Raw | ConvertFrom-Json
         if (!$report.complete -or $report.errors.Count -or $p.ExitCode) {throw ($report|ConvertTo-Json)}
         "UI checks passed: $($report.checks.Count) in $qa"
@@ -62,10 +62,10 @@ try {
     $run=New-Item -ItemType Directory -Force -Path .\dist\Azimut-Rust
     Copy-Item "$stage\*" -Destination $run -Recurse -Force
     if ($Package) {
-        Compress-Archive -Path "$stage\*" -DestinationPath .\dist\Azimut-Rust-1.8.0-Portable.zip -Force
+        Compress-Archive -Path "$stage\*" -DestinationPath .\dist\Azimut-Rust-2.0.0-Portable.zip -Force
         & $Iscc '/Qp' "/DBundle=$stage" .\setup.iss
         if ($LASTEXITCODE) {throw 'Setup failed'}
-        Get-Item .\dist\Azimut-Rust-1.8.0-Setup.exe,.\dist\Azimut-Rust-1.8.0-Portable.zip | ForEach-Object {
+        Get-Item .\dist\Azimut-Rust-2.0.0-Setup.exe,.\dist\Azimut-Rust-2.0.0-Portable.zip | ForEach-Object {
             (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()+'  '+$_.Name
         } | Set-Content .\dist\SHA256SUMS.txt -Encoding ASCII
     }

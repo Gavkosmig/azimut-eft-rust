@@ -1,0 +1,87 @@
+.zoneWarning {
+  left: 50%;
+  top: 76px;
+  transform: translateX(-50%);
+  color: var(--c);
+  border-color: var(--c);
+  font-weight: 650;
+  padding: 8px 13px;
+  white-space: nowrap;
+  pointer-events: none !important;
+}
+.mini .zoneWarning { top: auto; bottom: 46px; font-size: 12px; padding: 5px 8px; }
+.overview .zoneWarning { display: none; }
+.scanView {
+  display: grid;
+  grid-template-columns: minmax(0,1.3fr) minmax(310px,1fr);
+  flex: 1;
+  gap: 20px;
+  margin-top: 20px;
+  min-height: 0;
+}
+.scanSource, .scanOutput {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
+}
+.scanOutput .tabs { margin: 0; }
+.scanSource .actions { flex-wrap: wrap; }
+.scanSource { overflow: auto; }
+.scanSource input[hidden], #scanPreview [hidden] { display: none; }
+#scanPreview {
+  display: grid;
+  place-items: center;
+  background: #0c100e;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  flex: 1;
+  min-height: 185px;
+  grid-template-rows: minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr);
+  overflow: hidden;
+}
+#scanCanvas {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  cursor: crosshair;
+  touch-action: none;
+  position: static;
+}
+#scanEmpty { text-align: center; max-width: 345px; padding: 12px; }
+#scanEmpty svg { color: var(--accent); margin-bottom: 12px; }
+#scanEmpty small { margin-top: 8px; }
+#scanText {
+  color: var(--pale);
+  font: 14px/1.5 'Segoe UI', sans-serif;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 10px 12px;
+  resize: none;
+  user-select: text;
+  height: clamp(72px, 15vh, 185px);
+  flex-shrink: 0;
+}
+#scanResults { padding: 14px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; }
+#scanResults > small { margin: 8px 0 14px; }
+#scanResults .row, .bagRow, .questRead { padding: 12px 0; border-bottom: 1px solid var(--line); }
+#scanResults .row { cursor:pointer; padding-left: 6px; }
+#scanResults input[type=checkbox] { accent-color:var(--accent); width:17px; height:17px; flex:none; }
+#scanResults input[type=number] { width:73px; padding:6px; }
+#scanTime { width:90px; }
+#scanAdd { width: 100%; }
+#scanChoices button { justify-content: flex-start; text-align:left; height:auto; white-space:normal; }
+.bagRow summary { font-size:13px; cursor:pointer; margin-top:6px; }
+.bagRow select { width:100%; margin:6px 0; }
+.questRead label { margin-top:9px; }
+@media (max-width: 1080px), (max-height: 690px) {
+  .scanView { gap:10px; margin-top:12px; }
+  .scanSource .actions { gap:5px; }
+  .scanSource .actions button { padding:6px 9px; font-size:12px; }
+  .scanSource { gap:7px; }
+}

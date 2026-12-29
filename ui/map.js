@@ -10,6 +10,9 @@ const colors = {
   exit: '#7be2bc',
   goal: '#d1f87b',
   loot: '#ddabff',
+  mine: '#ff665f',
+  sniper: '#ffbc49',
+  boss: '#cd9aff',
 };
 let cat,
   S = {},
@@ -678,6 +681,7 @@ function paint(now) {
     }
     g.stroke();
   }
+  drawZones(a);
   hits = [];
   if (S.layers.includes('trail'))
     path(
@@ -837,7 +841,8 @@ const hit = (e) =>
     .slice()
     .reverse()
     .find((o) => Math.hypot(o.x - e.offsetX, o.y - e.offsetY) < 13 ||
-      o.cluster && Math.hypot(o.x + 10 - e.offsetX, o.y - 10 - e.offsetY) < 10);
+      o.cluster && Math.hypot(o.x + 10 - e.offsetX, o.y - 10 - e.offsetY) < 10) ||
+  (m && zoneAt(point(e.offsetX, e.offsetY)));
 canvas.onpointermove = (e) => {
   if (drag) {
     const { x, y, c } = drag,
@@ -912,6 +917,7 @@ canvas.onpointerup = (e) => {
     let p = point(e.offsetX, e.offsetY);
     if (inMap(p)) {
       S.start = p;
+      readExits = [];
       S.exit = '';
       picking = false;
       update();

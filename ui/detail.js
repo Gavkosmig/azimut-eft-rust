@@ -56,7 +56,8 @@ function detailLevel(a) {
   return span > 450 ? 0 : span > 175 ? 1 : 2;
 }
 function drawNames(a, detail) {
-  if (!S.landmarks) return;
+  const zones = zoneLabels(a, detail);
+  if (!S.landmarks && !zones.length) return;
   const small = mini && !overview;
   const occupied = [];
   for (const r of hudBounds()) {
@@ -70,23 +71,23 @@ function drawNames(a, detail) {
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   const round = small && S.shape === 'round';
-  const names = buildings[m.id] || [];
+  const names = S.landmarks && buildings[m.id] || [];
   const rooms = [];
-  if (detail === 2) {
+  if (S.landmarks && detail === 2) {
     for (const o of hits) {
       if (o.type !== 'lock' || o.cluster) continue;
       const number = o.text.match(/(?:номера|комнаты|кабинета) (\d{3})\b/i)?.[1];
       if (number) rooms.push([...o.p,number,2]);
     }
   }
-  for (const [px,pz,name,min=0,max=2] of [...rooms,...names]) {
+  for (const [px,pz,name,min=0,max=2,zone] of [...zones,...rooms,...names]) {
     if (detail < min || detail > max) continue;
     const [x,y] = screen([px,pz],a);
     if (x < 0 || x > a.W || y < 0 || y > a.H) continue;
-    const size = small ? 11 : min ? 12 : 14;
+    const size = small ? 11 : min || zone ? 12 : 14;
     g.font = '650 ' + size + 'px Segoe UI';
     const w = g.measureText(name).width / 2 + 7, h = size / 2 + 4;
-    for (const offset of [0,-30,30,-51,51]) {
+    for (const offset of zone ? [0] : [0,-30,30,-51,51]) {
       const t = y+offset;
       if (x<w+3 || x>a.W-w-3 || t<h+3 || t>a.H-h-3) continue;
       if (round && Math.hypot(Math.abs(x-a.W/2)+w,Math.abs(t-a.H/2)+h)>Math.min(a.W,a.H)/2) continue;
@@ -96,7 +97,7 @@ function drawNames(a, detail) {
       g.beginPath();
       g.roundRect(x-w,t-h,w*2,h*2,5);
       g.fill();
-      g.fillStyle = min ? '#c1d5d4' : '#f3e8cc';
+      g.fillStyle = zone ? colors[zone] : min ? '#c1d5d4' : '#f3e8cc';
       g.fillText(name,x,t);
       break;
     }

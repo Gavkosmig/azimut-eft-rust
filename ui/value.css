@@ -1,0 +1,38 @@
+.keepCard div {
+  padding: 6px 0;
+  line-height: 1.4;
+}
+.keepCard small, .keyCost small, .keyCost button {
+  margin-top: 10px;
+}
+.keyCost {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.keyCost summary {
+  font-size: 13px;
+  cursor: pointer;
+}
+.keyCost output {
+  display: block;
+  margin-top: 5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.keyCost > div {
+  display: grid;
+  grid-template-columns: 1.2fr 0.9fr 1.2fr;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 12px;
+  color: var(--quiet);
+}
+.keyCost input {
+  width: 100%;
+  margin-top: 5px;
+  padding: 8px 5px;
+  color: var(--pale);
+}
+.keyCost input:invalid {
+  border-color: var(--amber);
+}

@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '1.8.0', auto: true },
+  updates = { state: 'idle', current: '2.0.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -60,6 +60,7 @@ const pages = {
   tasks: ['tasks', 'Задания'],
   room: ['room', 'Ключи'],
   loot: ['loot', 'Лут'],
+  scan: ['camera', 'Сканер'],
   hide: ['hide', 'Сборки'],
   replay: ['replay', 'Архив'],
   gear: ['gear', 'Настройки'],
@@ -73,6 +74,9 @@ const titles = {
   route: 'Маршрут',
   trail: 'Пройденный путь',
   heat: 'Тепловая карта ЧВК',
+  mine: 'Мины',
+  sniper: 'Снайперские зоны',
+  boss: 'Зоны боссов',
 };
 const shotWarnings = {
   conflict: 'Кнопка занята в Азимуте. Выберите другую.',
@@ -204,7 +208,7 @@ function hud() {
         btn('north', '↑ Север', '', 'Вернуть камеру на север') +
         '</div>'
       : '') +
-    clockBadge() + nearbyPhoto(f?.p) +
+    clockBadge() + nearbyPhoto(f?.p) + zoneWarning(f?.p) +
     (!mini && S.layers.includes('heat')
       ? '<div class="glass heatKey">' +
         (visible.some((s) => s.type === 'spawn')
@@ -284,7 +288,7 @@ function buildMarkers() {
       id: 'e' + i,
       name: s.name,
       p: s.p,
-      text: s.extra || 'Возможный выход',
+      text: (readExits.length ? 'По снимку · ' : '') + (s.extra || 'Возможный выход'),
       type: 'exit',
     });
   const pile = [];
@@ -348,7 +352,7 @@ function redraw() {
   draw();
 }
 function save() {
-  send('save', { profile: S });
+  send('save', { profile: readExits.length ? { ...S, exit: '' } : S });
 }
 // Keep the original journal at the root so existing profiles require no conversion.
 const characters = { main: 'Основной', seasonal: 'Сезонный' };
@@ -378,6 +382,7 @@ function requestPlan() {
       level: playerLevel(),
       floorChoices: S.floorChoices,
       exit: S.exit,
+      readExits,
       side: S.side,
     },
   });
@@ -385,6 +390,7 @@ function requestPlan() {
 function beginRaid(start) {
   const id = start?.map;
   raidNumber++;
+  readExits = [];
   stopReplay();
   popup();
   $('#photoDialog').close();
@@ -427,6 +433,7 @@ function switchMap(id) {
     preview = null;
     S.map = id;
     openedDoors.clear();
+    readExits = [];
     raid = { end: 0, left: null };
     S.floor = 'auto';
     S.floorChoices = {};
@@ -618,6 +625,7 @@ function panel() {
       body += btn('page:tasks', icon('plus', 16) + 'Добавить задание', 'outlined wide spaced');
     }
     foot =
+      (readExits.length ? btn('clearExits', 'По снимку · ' + readExits.length + ' · Сбросить', 'soft wide') : '') +
       (plan.exits?.length
         ? '<select id="exit">' +
           opt('', 'Выход · авто', !S.exit) +
@@ -794,9 +802,11 @@ function layerMenu() {
       btn('nav:edgePeers', tick(S.edgePeers) + 'Стрелки напарников по краям', 'wide') +
       camera +
       Object.entries(titles)
-        .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) + v, 'wide'))
+        .map(([k, v]) => btn('layer:' + k, tick(S.layers.includes(k)) +
+          (zoneCount(k) == null ? v : '<span style="color:'+colors[k]+'">●</span>' +
+            v + ' · ' + (zoneCount(k) || 'нет данных')), 'wide'))
         .join('') +
-      '<div class="hint">Тёплые зоны — вероятные направления от спавнов, без данных о реальных игроках.</div>' +
+      '<div class="hint">Предупреждения до 30 м по последнему снимку, без учёта высоты. Зоны могут быть неполными. Боссы и тепловая карта показывают возможные места появления и направления движения.</div>' +
       cap('Режим выходов') +
       tabs('side', { pmc: 'ЧВК', scav: 'Дикий', none: 'Скрыть' }, S.side),
     true,
@@ -877,6 +887,7 @@ function previewControls() {
   );
 }
 function action(a) {
+  if (a.startsWith('scan:')) return scanAction(a.slice(5));
   let pos = a.indexOf(':'),
     k = pos < 0 ? a : a.slice(0, pos),
     v = a.slice(pos + 1);
@@ -990,7 +1001,13 @@ function action(a) {
       redraw();
       if ($('#float').innerHTML) layerMenu();
       break;
+    case 'clearExits':
+      readExits = [];
+      S.exit = '';
+      update();
+      break;
     case 'side':
+      if (S.side !== v) readExits = [];
       S.side = v;
       S.exit = '';
       update();
@@ -1035,6 +1052,7 @@ function action(a) {
       hud();
       break;
     case 'spawn':
+      readExits = [];
       S.start = spots[v].p;
       S.exit = '';
       update();
@@ -1265,6 +1283,10 @@ function receive(msg) {
         ...msg.profile,
       };
       S.tilt = Math.min(68, Math.max(12, Number(S.tilt) || 50));
+      if (!S.zoneLayersAdded) {
+        S.layers = [...new Set([...S.layers, 'mine', 'sniper', 'boss'])];
+        S.zoneLayersAdded = true;
+      }
       migrateRooms(S, cat.spots.interchange);
       if (![1.5, 2.5, 4].includes(S.pace)) S.pace = 2.5;
       if (![1, 2, 3, 5].includes(S.reserve)) S.reserve = 2;
@@ -1410,11 +1432,13 @@ function receive(msg) {
       market.by = Object.fromEntries(market.items.map((x) => [x.id, x]));
       quotes = msg.quotes;
       redraw();
-      if (['loot', 'hide'].includes(page)) renderPage();
+      if (['loot', 'hide', 'room'].includes(page)) renderPage();
+      if (page === 'scan' && scan.mode === 'bag') scanResults();
       break;
     case 'prices':
       Object.assign(quotes, msg.values);
-      if (['loot', 'hide'].includes(page)) renderPage();
+      if (['loot', 'hide', 'room'].includes(page)) renderPage();
+      if (page === 'scan' && scan.mode === 'bag') scanResults();
       break;
     case 'history':
       historyShots = msg.shots;
@@ -1423,7 +1447,16 @@ function receive(msg) {
     case 'toast':
       toast(msg.text);
       break;
+    case 'ocr':
+      scanResponse(msg);
+      break;
     case 'key':
+      if (msg.id === 10) {
+        $('#photoDialog').close();
+        openPage('scan');
+        scanAction('latest');
+        break;
+      }
       action(['', '', '', 'page:tasks', 'follow', 'layer:route', 'layer:cache', 'page:loot'][msg.id]);
       break;
   }

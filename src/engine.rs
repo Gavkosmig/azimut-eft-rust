@@ -375,6 +375,7 @@ pub struct Request {
     pub origin: Option<Pt>,
     side: String,
     exit: String,
+    read_exits: HashSet<String>,
 }
 #[derive(Serialize, Default)]
 struct Goal {
@@ -607,15 +608,19 @@ impl Catalog {
                     ..Default::default()
                 })
             }
+            let confirmed = !r.read_exits.is_empty();
             let valid = match r.side.as_str() {
                 "scav" => matches!(s.kind.as_str(), "shared" | "scav"),
                 "none" => false,
                 _ => {
                     matches!(s.kind.as_str(), "shared" | "pmc")
-                        && spawn.is_some_and(|p| s.groups.contains(&p.name))
+                        && (confirmed || spawn.is_some_and(|p| s.groups.contains(&p.name)))
                 }
             };
-            if valid && map.pos(s.p).iter().all(|n| (0.0..=1.0).contains(n)) {
+            if valid
+                && (!confirmed || r.read_exits.contains(&s.name))
+                && map.pos(s.p).iter().all(|n| (0.0..=1.0).contains(n))
+            {
                 exits.push(s)
             }
         }
@@ -785,6 +790,26 @@ pub fn economy() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn confirmed_exits_replace_spawn_guess_only_for_current_side() {
+        let d = Catalog::load();
+        let mut r = Request {
+            map: "customs".into(),
+            side: "pmc".into(),
+            origin: Some([10., 10.]),
+            read_exits: HashSet::from([
+                "Перекресток".into(),
+                "ЖД к порту".into(),
+                "unknown".into(),
+            ]),
+            ..Default::default()
+        };
+        let p = d.plan(&r);
+        assert_eq!(p["exits"].as_array().unwrap().len(), 1);
+        assert_eq!(p["order"][0]["name"], "Перекресток");
+        r.side = "none".into();
+        assert_eq!(d.plan(&r)["exits"], json!([]));
+    }
     #[test]
     fn screenshot() {
         let f = parse(
