@@ -1,6 +1,7 @@
 use crate::engine::{Map, Pt};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
+#[derive(Clone)]
 pub struct Grid {
     pub id: String,
     w: usize,
@@ -23,6 +24,60 @@ impl Grid {
             cost: cells.bytes().map(|b| b - b'0').collect(),
         })
     }
+    pub fn safer(&self, map: &Map, zones: &str, starts: &[Pt], paths: &[Vec<Pt>]) -> Option<Self> {
+        if zones.len() != self.cost.len() {
+            return None;
+        }
+        let mut grid = self.clone();
+        for (cost, zone) in grid.cost.iter_mut().zip(zones.bytes()) {
+            match zone {
+                b'0' => (),
+                b'1' if *cost == 0 => (),
+                b'1' => *cost += 12,
+                b'2' => *cost = 0,
+                _ => return None,
+            }
+        }
+        // Approximate forecast()'s blurred spawn circles and approach strokes in grid cells.
+        let pixel = |p| {
+            let [u, v] = map.pos(p);
+            [u * self.w as f64, v * self.h as f64]
+        };
+        let scale = self.w as f64 / 600.;
+        for &p in starts {
+            grid.heat(pixel(p), 24. * scale, 8.);
+        }
+        let step = (8. * scale).max(1.);
+        for path in paths {
+            let mut offset = 0.;
+            for segment in path.windows(2) {
+                let [x, y] = pixel(segment[0]);
+                let [u, v] = pixel(segment[1]);
+                let len = (u - x).hypot(v - y);
+                while offset < len {
+                    let t = offset / len;
+                    grid.heat([x + (u - x) * t, y + (v - y) * t], 16. * scale, 2.);
+                    offset += step;
+                }
+                offset -= len;
+            }
+        }
+        Some(grid)
+    }
+
+    fn heat(&mut self, [x, y]: Pt, radius: f64, weight: f64) {
+        for j in (y - radius) as usize..self.h.min((y + radius).ceil() as usize) {
+            for i in (x - radius) as usize..self.w.min((x + radius).ceil() as usize) {
+                let cost = &mut self.cost[j * self.w + i];
+                if *cost != 0 {
+                    let d2 = (i as f64 + 0.5 - x).powi(2) + (j as f64 + 0.5 - y).powi(2);
+                    let extra = (weight * (1. - d2 / radius.powi(2))).round().max(0.) as u8;
+                    *cost = (*cost + extra).min(36);
+                }
+            }
+        }
+    }
+
     // Return the cell and whether it actually contains the requested point.
     fn nearest(&self, map: &Map, p: Pt) -> Option<(usize, bool)> {
         let [u, v] = map.pos(p);
@@ -179,6 +234,65 @@ mod tests {
             rot: 180,
         }
     }
+    #[test]
+    fn switching_modes_does_not_reuse_an_unsafe_evacuation_path() {
+        let mut catalog = crate::engine::Catalog::load();
+        let barrier = "0000020000".repeat(5);
+        catalog
+            .terrain("customs", 10, 5, &"1".repeat(50), &barrier)
+            .unwrap();
+        let plan = |safe: bool| {
+            let request = serde_json::from_value(serde_json::json!({
+                "map": "customs", "origin": [600, -86], "side": "pmc",
+                "readExits": ["Перекресток"], "roads": true, "safe": safe
+            }))
+            .unwrap();
+            catalog.plan(&request)
+        };
+        assert_eq!(plan(false)["evac"]["roads"], true);
+        let safe = plan(true);
+        assert_eq!(safe["evac"]["roads"], false);
+        assert!(safe["order"][0]["path"].is_null());
+        assert_eq!(plan(false)["evac"]["roads"], true);
+    }
+
+    #[test]
+    fn safe_grid_blocks_hazards_but_allows_unavoidable_boss_zones() {
+        let m = map();
+        let road = "1111100000000000000000000";
+        let grid = Grid::new(&m, 5, 5, road).unwrap();
+        let route = |g: &Grid| g.route(&m, [0.5, 0.5], [4.5, 0.5]);
+        let safe = |zones: &str| grid.safer(&m, zones, &[], &[]);
+        assert!(route(&safe("0020000000000000000000000").unwrap()).is_empty());
+        assert!(!route(&safe("0010000000000000000000000").unwrap()).is_empty());
+        assert!(!route(&grid).is_empty());
+        assert!(safe("000").is_none());
+        assert!(safe(&"9".repeat(25)).is_none());
+    }
+
+    #[test]
+    fn safe_grid_detours_around_bosses_spawns_and_approaches() {
+        let m = map();
+        let cells = "1".repeat(100 * 100);
+        let grid = Grid::new(&m, 100, 100, &cells).unwrap();
+        let route = |g: &Grid| g.route(&m, [0.1, 2.525], [4.9, 2.525]);
+        let safe = |zones: &str, starts: &[Pt], lines: &[Vec<Pt>]| {
+            grid.safer(&m, zones, starts, lines).unwrap()
+        };
+        let clear = "0".repeat(100 * 100);
+        let mut boss = clear.clone();
+        boss.replace_range(5040..5060, &"1".repeat(20));
+        for g in [
+            safe(&boss, &[], &[]),
+            safe(&clear, &[[2.5, 2.5]], &[]),
+            safe(&clear, &[], &[vec![[1., 2.5], [4., 2.5]]]),
+        ] {
+            let path = route(&g);
+            assert!(path.iter().any(|p| (p[1] - 2.525).abs() > 0.04));
+        }
+        assert!(route(&grid).iter().all(|p| (p[1] - 2.525).abs() < 0.04));
+    }
+
     #[test]
     fn bridge_and_no_cutting_corners() {
         let grid = Grid::new(&map(), 5, 5, "3303333033111113303333033").unwrap();

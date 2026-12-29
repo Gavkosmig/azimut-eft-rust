@@ -50,6 +50,20 @@ test('Выбранные улучшения идут первыми и не ра
   assert.equal(S.have['A-0'], 4);
 });
 
+test('Личный слой ограничен активными заданиями и выбранными покупками за вычетом собранного', () => {
+  const { S, market, keepIndex } = valueContext();
+  for (const [id,kind] of [['task','Q'],['station','H'],['later','Q'],['other','H']])
+    market.projects[id] = { id, kind, name:id, parts:[{id,qty:2,fir:false,options:[id]}] };
+  S.active = ['task'];
+  S.projects = ['station'];
+  S.have['station-0'] = 1;
+  assert.deepEqual([...keepIndex(true).keys()],['station','task']);
+  assert.match(keepIndex(true).get('station')[0], /× 1/);
+  S.have['station-0'] = 2;
+  S.done = ['task'];
+  assert.equal(keepIndex(true).size,0);
+});
+
 test('Окупаемость округляется вверх, разница считается без промежуточного округления', () => {
   const { keyReturn } = valueContext();
   assert.match(keyReturn(100, 3, 34), /3.*\+2 ₽/);

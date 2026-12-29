@@ -45,7 +45,31 @@ function prepareTerrain(image) {
       b = data[i + 2];
     cells += data[i + 3] < 128 ? 0 : cost((r << 16) | (g << 8) | b, r, g, b);
   }
-  send('terrain', { map: m.id, w, h, cells });
+  send('terrain', { map: m.id, w, h, cells, zones: terrainZones(w, h) });
+}
+
+function terrainZones(w, h) {
+  const mask = new Uint8Array(w * h);
+  for (const kind of ['boss', 'mine', 'sniper']) {
+    const risk = kind === 'boss' ? 1 : 2;
+    for (const zone of mapZones[m.id]?.[kind] || []) {
+      const polygon = zone.outline.map((p) => {
+        const [u, v] = uv(p);
+        return [u * w, v * h];
+      });
+      const xs = polygon.map(([x]) => x), ys = polygon.map(([, y]) => y);
+      const left = Math.max(0, Math.floor(Math.min(...xs) - 1));
+      const top = Math.max(0, Math.floor(Math.min(...ys) - 1));
+      const right = Math.min(w, Math.ceil(Math.max(...xs) + 1));
+      const bottom = Math.min(h, Math.ceil(Math.max(...ys) + 1));
+      // Half a cell diagonal covers narrow fields and corners between cell centres.
+      for (let y = top; y < bottom; y++)
+        for (let x = left; x < right; x++)
+          if (zoneDistance([x + 0.5, y + 0.5], polygon) <= Math.SQRT1_2)
+            mask[y * w + x] = risk;
+    }
+  }
+  return mask.join('');
 }
 
 function forecast() {

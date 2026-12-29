@@ -31,6 +31,7 @@ test('a player standing on the transit can still see the pin and its destination
   Object.assign(app, {
     fix: () => ({p:[0,0]}), screen: () => [150,150], m: {id:'customs'},
     mini:true, overview:false, hits:[], colors:{transit:'#66e5ff'}, hover:null, circle:noop,
+    S:{layers:['transit']}, plan:{},
     g:{beginPath:noop, moveTo:noop, lineTo:noop, stroke:noop, roundRect:noop, fill:noop,
       measureText:() => ({width:40}), fillText:text => labels.push(text)},
   });

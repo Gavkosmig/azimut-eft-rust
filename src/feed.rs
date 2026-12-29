@@ -124,10 +124,46 @@ impl Feed {
     }
 }
 const PORT: u16 = 42951;
+const PEER_TTL: u64 = 6500;
+
+// TG1|quest:step:step,quest:step. 32 quest IDs and 128 steps fit in 1200 bytes.
+fn goal_groups<'a>(ids: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(&'a str, Vec<&'a str>)> {
+    let mut groups: Vec<(&str, Vec<&str>)> = vec![];
+    let mut count = 0;
+    for (quest, step) in ids {
+        if quest.len() != 24
+            || !quest.bytes().all(|c| c.is_ascii_hexdigit())
+            || !(1..=2).contains(&step.len())
+            || !step.bytes().all(|c| c.is_ascii_digit())
+            || (step.len() == 2 && step.starts_with('0'))
+        {
+            continue;
+        }
+        if let Some((_, steps)) = groups.iter_mut().find(|(q, _)| *q == quest) {
+            if steps.contains(&step) {
+                continue;
+            }
+            steps.push(step);
+        } else if groups.len() < 32 {
+            groups.push((quest, vec![step]));
+        } else {
+            continue;
+        }
+        count += 1;
+        if count == 128 {
+            break;
+        }
+    }
+    groups
+}
+
 pub struct Squad {
     socket: Option<UdpSocket>,
     members: Vec<SocketAddr>,
     received: HashMap<SocketAddr, (u64, Value)>,
+    goals: HashMap<SocketAddr, (u64, Vec<String>)>,
+    shared: String,
+    last_shared: u64,
 }
 impl Squad {
     pub fn new() -> Self {
@@ -135,6 +171,39 @@ impl Squad {
             socket: None,
             members: vec![],
             received: HashMap::new(),
+            goals: HashMap::new(),
+            shared: String::new(),
+            last_shared: 0,
+        }
+    }
+    pub fn share_goals(&mut self, value: &Value) {
+        let Some(sock) = self.socket.as_ref() else {
+            return;
+        };
+        let ids = value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str()?.split_once(':'));
+        let groups = goal_groups(ids);
+        if groups.is_empty() {
+            if !self.shared.is_empty() {
+                for a in &self.members {
+                    let _ = sock.send_to(b"TG1|", a);
+                }
+                self.shared.clear();
+            }
+            return;
+        }
+        let body = groups
+            .into_iter()
+            .map(|(quest, steps)| format!("{quest}:{}", steps.join(":")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let msg = format!("TG1|{body}");
+        if self.shared != msg {
+            self.shared = msg;
+            self.last_shared = 0;
         }
     }
     pub fn configure(&mut self, s: &str) -> Result<(), String> {
@@ -154,6 +223,7 @@ impl Squad {
         if v.len() > 16 {
             return Err("Можно добавить до 16 адресов".into());
         }
+        self.share_goals(&Value::Null);
         if v.is_empty() {
             self.socket = None
         } else if self.socket.is_none() {
@@ -164,6 +234,7 @@ impl Squad {
         }
         self.members = v;
         self.received.clear();
+        self.goals.clear();
         Ok(())
     }
     pub fn tick(&mut self, map: &str, fix: Option<&Fix>) -> Vec<Value> {
@@ -186,17 +257,39 @@ impl Squad {
         for a in &self.members {
             let _ = sock.send_to(msg.as_bytes(), a);
         }
-        let mut buf = [0; 200];
+        let time = now();
+        if !self.shared.is_empty() && time.saturating_sub(self.last_shared) >= 2200 {
+            for a in &self.members {
+                let _ = sock.send_to(self.shared.as_bytes(), a);
+            }
+            self.last_shared = time;
+        }
+        let mut buf = [0; 1201];
         for _ in 0..48 {
             let Ok((n, addr)) = sock.recv_from(&mut buf) else {
                 break;
             };
-            if n > 160 || !self.members.contains(&addr) {
+            if n > 1200 || !self.members.contains(&addr) {
                 continue;
             }
             let Ok(s) = std::str::from_utf8(&buf[..n]) else {
                 continue;
             };
+            if let Some(body) = s.strip_prefix("TG1|") {
+                let ids = body
+                    .split(',')
+                    .filter_map(|g| g.split_once(':'))
+                    .flat_map(|(q, steps)| steps.split(':').map(move |step| (q, step)));
+                let goals = goal_groups(ids)
+                    .into_iter()
+                    .flat_map(|(q, steps)| steps.into_iter().map(move |step| format!("{q}:{step}")))
+                    .collect();
+                self.goals.insert(addr, (now(), goals));
+                continue;
+            }
+            if n > 160 {
+                continue;
+            }
             let f: Vec<_> = s.split('|').collect();
             if f.first() != Some(&"TN1") {
                 continue;
@@ -218,11 +311,16 @@ impl Squad {
                 }
             }
         }
+        let time_now = now();
+        self.goals
+            .retain(|_, (t, _)| time_now.saturating_sub(*t) < PEER_TTL);
         for (i, a) in self.members.iter().enumerate() {
             let mut item = json!({"id":i+1,"ip":a.ip().to_string(),"online":false});
             if let Some((time, data)) = self.received.get(a) {
-                if now().saturating_sub(*time) < 6500 {
+                if time_now.saturating_sub(*time) < PEER_TTL {
                     item["online"] = json!(true);
+                    item["goals"] =
+                        json!(self.goals.get(a).map_or(&[][..], |(_, ids)| ids.as_slice()));
                     item["map"] = data["map"].clone();
                     if data["map"] == map {
                         item["fix"] = data.clone()
@@ -267,5 +365,94 @@ mod tests {
     fn invalid_peer() {
         assert!(Squad::new().configure("hostname").is_err());
         assert!(Squad::new().configure("255.255.255.255").is_err())
+    }
+
+    fn local_peer() -> Squad {
+        let mut squad = Squad::new();
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_nonblocking(true).unwrap();
+        squad.socket = Some(sock);
+        squad
+    }
+
+    #[test]
+    fn goal_packet_bounds_quest_and_step_counts() {
+        let mut squad = local_peer();
+        let ids = (0..5).flat_map(|i| (0..40).map(move |q| format!("{q:024x}:{}", 10 + i)));
+        squad.share_goals(&json!(ids.collect::<Vec<_>>()));
+        assert!(squad.shared.len() <= 1200);
+        assert_eq!(squad.shared.split(',').count(), 32);
+        assert_eq!(squad.shared.matches(':').count(), 128);
+    }
+
+    #[test]
+    fn only_trusted_online_peers_can_share_goals_across_maps() {
+        let mut squad = local_peer();
+        let addr = squad.socket.as_ref().unwrap().local_addr().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        squad.members.push(peer.local_addr().unwrap());
+        peer.send_to(b"TN1|woods|", addr).unwrap();
+        peer.send_to(
+            b"TG1|657315ddab5a49b71f098853:0:1:0:bad,abc:1,657315df034d76585f032e01:2",
+            addr,
+        )
+        .unwrap();
+        let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+        stranger.send_to(b"TG1|", addr).unwrap();
+        let peers = squad.tick("shoreline", None);
+        assert_eq!(
+            peers[0]["goals"],
+            json!([
+                "657315ddab5a49b71f098853:0",
+                "657315ddab5a49b71f098853:1",
+                "657315df034d76585f032e01:2"
+            ])
+        );
+        assert!(peers[0]["fix"].is_null());
+        peer.send_to(b"TG1|", addr).unwrap();
+        assert_eq!(squad.tick("woods", None)[0]["goals"], json!([]));
+    }
+
+    #[test]
+    fn goals_require_consent_and_expire_even_while_positions_arrive() {
+        let mut a = local_peer();
+        let mut b = local_peer();
+        let addr = a.socket.as_ref().unwrap().local_addr().unwrap();
+        a.members
+            .push(b.socket.as_ref().unwrap().local_addr().unwrap());
+        b.members.push(addr);
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], json!([]));
+        let goals = json!([
+            "657315ddab5a49b71f098853:0",
+            "657315ddab5a49b71f098853:1",
+            "657315df034d76585f032e01:2"
+        ]);
+        let mut dirty = goals.clone();
+        dirty.as_array_mut().unwrap().extend([
+            json!("657315ddab5a49b71f098853:0,657315ddab5a49b71f098853:5"),
+            json!("657315ddab5a49b71f098853:123"),
+            json!(null),
+        ]);
+        a.share_goals(&dirty);
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], goals);
+        b.goals.get_mut(&addr).unwrap().0 = 0;
+        a.share_goals(&dirty);
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], json!([]));
+        a.last_shared = 0;
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], goals);
+        a.share_goals(&json!([]));
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], json!([]));
+        a.share_goals(&goals);
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], goals);
+        a.configure("127.0.0.1").unwrap();
+        a.members[0] = b.socket.as_ref().unwrap().local_addr().unwrap();
+        a.tick("woods", None);
+        assert_eq!(b.tick("woods", None)[0]["goals"], json!([]));
     }
 }

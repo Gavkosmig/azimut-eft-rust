@@ -1,6 +1,6 @@
 'use strict';
 
-function keepIndex() {
+function keepIndex(personal = false) {
   const needs = new Map();
   if (!market) return needs;
   const log = questLog();
@@ -8,7 +8,8 @@ function keepIndex() {
   const priority = (p) => S.projects.includes(p.id) ? 0 : log.active.includes(p.id) ? 1 :
     p.kind === 'Q' ? 2 : 3;
   const projects = Object.values(market.projects)
-    .filter((p) => !log.done.includes(p.id))
+    .filter((p) => !log.done.includes(p.id) &&
+      (!personal || S.projects.includes(p.id) || log.active.includes(p.id)))
     .sort((a, b) => priority(a) - priority(b) || a.level - b.level);
   for (const p of projects) {
     const shopping = S.projects.includes(p.id);
@@ -33,6 +34,23 @@ function keepIndex() {
     }
   }
   return needs;
+}
+
+function neededLoot() {
+  const grouped = new Map();
+  for (const [id, reasons] of keepIndex(true)) {
+    const item = market.by[id];
+    if (!item) continue;
+    for (const p of market.spots[id]?.[m.id] || []) {
+      const key = p.join(',');
+      if (!grouped.has(key)) grouped.set(key, {p, items:new Map()});
+      grouped.get(key).items.set(item.name, reasons.join(' · '));
+    }
+  }
+  return Array.from(grouped, ([key,{p,items}]) => ({
+    p, id:'need-' + key, type:'needed', name:[...items.keys()].join(' / '),
+    text:[...items].map(([name,reason]) => (items.size > 1 ? name + ' · ' : '') + reason).join(' • '),
+  }));
 }
 
 function keepReasons(itemId, needs = keepIndex()) {

@@ -553,6 +553,25 @@ body.mini #evac { font-size: 11px; }
 #float h3 {
   margin: 6px;
 }
+.tripPath {
+  color: #66e5ff;
+  line-height: 1.55;
+  font-weight: 600;
+  margin: 8px 6px;
+}
+.tripStops {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  margin: 8px 0;
+}
+.tripStops button {
+  padding: 5px;
+  gap: 5px;
+  white-space: normal;
+  flex-wrap: wrap;
+}
+.tripStops button small { width: 100%; padding-left: 26px; }
 #float .row {
   padding: 10px;
 }

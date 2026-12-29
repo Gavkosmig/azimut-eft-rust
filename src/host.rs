@@ -632,10 +632,11 @@ unsafe fn start() -> Result<()> {
                     if catalog.map(id).is_some() {
                         let started_at = feed::now();
                         // Keep a first screenshot made between the game starting and our poll.
-                        raid_since = Some((id, started_at.saturating_sub(1500)));
+                        let since = started_at.saturating_sub(1500);
+                        raid_since = Some((id, since));
                         post(
                             &board,
-                            &json!({"event":"raidStart","map":id,"minutes":minutes,"startedAt":started_at}),
+                            &json!({"event":"raidStart","map":id,"minutes":minutes,"startedAt":started_at,"since":since}),
                         );
                     }
                 }
@@ -815,13 +816,18 @@ unsafe fn start() -> Result<()> {
                 "terrain" if index == 0 && m["map"] == map => {
                     let w = m["w"].as_u64().unwrap_or_default() as usize;
                     let h = m["h"].as_u64().unwrap_or_default() as usize;
-                    if let Some(lines) =
-                        catalog.terrain(&map, w, h, m["cells"].as_str().unwrap_or_default())
-                    {
+                    if let Some(lines) = catalog.terrain(
+                        &map,
+                        w,
+                        h,
+                        m["cells"].as_str().unwrap_or_default(),
+                        m["zones"].as_str().unwrap_or_default(),
+                    ) {
                         post(&board, &json!({"event":"terrain","map":map,"lines":lines}));
                     }
                 }
                 "plan" if index == 0 => {
+                    squad.share_goals(&m["sharedGoals"]);
                     if let Ok(r) = serde_json::from_value::<Request>(m["request"].clone()) {
                         if catalog.map(&r.map).is_some() {
                             if !map.is_empty() && map != r.map {
@@ -893,6 +899,7 @@ unsafe fn start() -> Result<()> {
                 }
                 "new" => {
                     feed = Feed::new(feed.dir.clone());
+                    last_peers.clear();
                     enqueue(0, json!({"cmd":"track"}));
                 }
                 "track" => {
@@ -992,6 +999,8 @@ unsafe fn start() -> Result<()> {
                     if let Some(s) = m["value"].as_str() {
                         match squad.configure(s) {
                             Ok(()) => {
+                                last_peers.clear();
+                                post(&board, &json!({"event":"peers","members":[]}));
                                 settings["peers"] = json!(s);
                                 toast(&board, "Состав отряда сохранён")
                             }

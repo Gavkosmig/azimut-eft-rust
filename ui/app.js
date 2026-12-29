@@ -1,6 +1,6 @@
 'use strict';
 let page = 'map',
-  updates = { state: 'idle', current: '2.1.0', auto: true },
+  updates = { state: 'idle', current: '2.2.0', auto: true },
   tab = 'route',
   W = {},
   selected = '',
@@ -72,6 +72,7 @@ const titles = {
   exit: 'Выходы',
   goal: 'Задания',
   transit: 'Переходы',
+  needed: 'Нужный лут',
   route: 'Маршрут',
   trail: 'Пройденный путь',
   heat: 'Тепловая карта ЧВК',
@@ -294,6 +295,7 @@ function buildMarkers() {
     });
   const pile = [];
   for (let [i, q] of (plan.order || []).entries()) {
+    if (q.kind === 'transit' && S.layers.includes('transit')) continue;
     const pts = q.p ? [q.p] : q.points;
     for (let p of pts) {
       let o = pile.find((v) => Math.hypot(p[0] - v.p[0], p[1] - v.p[1]) < 1);
@@ -312,6 +314,7 @@ function buildMarkers() {
     }
   }
   visible.push(...pile);
+  if (market && S.layers.includes('needed')) visible.push(...neededLoot());
   if (market)
     for (let id of new Set([selectedItem, ...S.stars])) {
       if (!id) continue;
@@ -362,17 +365,21 @@ function questLog(character = S.character) {
 }
 function update() {
   if (!m || mini) return;
-  if (!$('#float [data-a^="timer:"], #playerOffset:focus, #float [data-a^="destination:"], #float .doorMeta, #float .doorRow')) popup();
+  if (!$('#float [data-a^="timer:"], #playerOffset:focus, #float [data-a^="destination:"], #float .doorMeta, #float .doorRow, #float .tripStops, #float .neededList')) popup();
   save();
   requestPlan();
 }
 function requestPlan() {
   let f = fix();
   send('plan', {
+    sharedGoals: sharing() ? myObjectives() : [],
     character: S.character,
     request: {
       map: S.map,
       roads: S.roads,
+      safe: !!S.safe,
+      squadGoals: [...squadObjectives().keys()],
+      transit: nextTransit(),
       active: questLog().active,
       done: questLog().done,
       checked: questLog().checked,
@@ -391,6 +398,7 @@ function requestPlan() {
 function beginRaid(start) {
   const id = start?.map;
   raidNumber++;
+  beginScanRaid(start?.since ?? start?.startedAt);
   readExits = [];
   stopReplay();
   popup();
@@ -411,6 +419,7 @@ function beginRaid(start) {
   autoLayers = [];
   if (id) {
     if (id !== S.map) S.floorChoices = {};
+    advanceTrip(id);
     S.map = id;
     S.floor = 'auto';
     selectedItem = '';
@@ -432,6 +441,8 @@ function switchMap(id) {
       return false;
     stopReplay();
     preview = null;
+    advanceTrip(id);
+    beginScanRaid();
     S.map = id;
     openedDoors.clear();
     readExits = [];
@@ -522,7 +533,7 @@ function stairText(s) {
   return (s.to > s.from ? '↑ ' : '↓ ') + (m.id === 'interchange' ? 'Эскалатор' : 'Лестница') + ' · ' + levelName(s.to);
 }
 function nextFloor(o) {
-  if (!o?.p || !layers.length || o.kind === 'exit') return '';
+  if (!o?.p || !layers.length || o.kind === 'exit' || o.kind === 'transit') return '';
   const note = o.stairs ? stairText(o.stairs) + ' · ' + Math.round(Math.hypot(
     o.stairs.p[0] - (fix()?.p || S.start)[0], o.stairs.p[1] - (fix()?.p || S.start)[1])) + ' м'
     : o.floor == null ? 'Указать этаж цели'
@@ -541,6 +552,8 @@ function panel() {
     foot = '';
   let title = tab === 'route' ? 'План рейда' : tab === 'pack' ? 'Сборы' : 'Цели рейда';
   if (tab === 'route') {
+    const shared = squadObjectives();
+    const own = new Set(shared.size ? myObjectives() : []);
     if (!start)
       body =
         '<div class="hero">' +
@@ -558,7 +571,12 @@ function panel() {
         btn('start', icon('pin', 16) + 'Спавн', 'outlined') +
         '</div>';
     body =
-      tabs('routing', { roads: 'По дорогам', direct: 'По прямой' }, S.roads ? 'roads' : 'direct') +
+      tabs('routing', { roads: 'Дороги', safe: 'Осторожно', direct: 'Прямо' }, S.safe ? 'safe' : S.roads ? 'roads' : 'direct') +
+      (S.safe ? '<p class="hint">Обход известных мин и снайперов. Учитываются зоны боссов и прогноз от спавнов ЧВК.</p>' : '') +
+      tripButton() +
+      (S.layers.includes('needed') ? btn('needs', icon('bag',16) + 'Нужный лут · ' +
+        (market ? 'точек ' + visible.filter(o => o.type === 'needed').length : 'Загрузка…'),
+        'wide soft spaced') : '') +
       '<div class="spaced">' +
       body +
       '</div>' + (start ? nextFloor(order[0]) : '');
@@ -567,7 +585,8 @@ function panel() {
       S.roads &&
       order.some((o, i) => o.p && routeGaps(i ? order[i - 1].p : fix()?.p || S.start, o).length)
     )
-      body += '<p class="hint">Оранжевый пунктир — путь не найден, показано направление по прямой.</p>';
+      body += S.safe ? '<p class="warn hint">Оранжевый пунктир — участок без расчёта обхода. Сверьте путь с картой.</p>'
+        : '<p class="hint">Оранжевый пунктир — путь не найден, показано направление по прямой.</p>';
     if (order.length)
       body +=
         cap(start ? 'Порядок остановок' : 'В маршруте') +
@@ -579,10 +598,12 @@ function panel() {
               '<div class="row" data-a="focus:' +
               i +
               '"><span class="num">' +
-              (q.kind === 'exit' ? icon('exit', 16) : i + 1) +
+              (q.kind === 'exit' ? icon('exit', 16) : q.kind === 'transit' ? '❯❯' : i + 1) +
               '</span><div class="grow"><b>' +
               esc(q.name) +
-              '</b><small>' +
+              '</b>' +
+              (shared.has(q.id) ? '<small class="accent">' + (own.has(q.id) ? 'Вы · ' : '') +
+                shared.get(q.id).join(' · ') + '</small>' : '') + '<small>' +
               esc(q.text) +
               '</small>' +
               (q.p
@@ -601,7 +622,8 @@ function panel() {
                 : '') +
               '</div>' +
               photoButton(q.id) +
-              (q.kind === 'exit' ? '' : btn('complete:' + i, tick(false), 'square', 'Выполнено')) +
+              (['exit','transit'].includes(q.kind) || (shared.has(q.id) && !own.has(q.id))
+                ? '' : btn('complete:' + i, tick(false), 'square', 'Выполнено')) +
               '</div>'
             );
           })
@@ -627,7 +649,9 @@ function panel() {
     }
     foot =
       (readExits.length ? btn('clearExits', 'По снимку · ' + readExits.length + ' · Сбросить', 'soft wide') : '') +
-      (plan.exits?.length
+      (nextTransit()
+        ? btn('trip:stop', 'Вернуться к выходам', 'soft wide')
+        : plan.exits?.length
         ? '<select id="exit">' +
           opt('', 'Выход · авто', !S.exit) +
           plan.exits.map((s) => opt(s.name, s.name, s.name === S.exit)).join('') +
@@ -690,6 +714,7 @@ function panel() {
     foot = btn('tab:route', 'К маршруту ' + icon('arrow'), 'primary wide');
   } else {
     body = btn('page:tasks', icon('tasks') + 'Журнал заданий', 'outlined wide');
+    body += squadList();
     if (!goals.length)
       body += '<p class="empty">Выберите задание в журнале и включите отслеживание.</p>';
     for (const q of goals)
@@ -805,6 +830,8 @@ function layerMenu() {
       Object.entries(titles)
         .map(([k, v]) => {
           const count = k === 'transit' ? (transits[m.id]?.length || 0) : zoneCount(k);
+          if (k === 'needed') return btn('layer:needed',tick(S.layers.includes(k)) +
+            '<span style="color:'+colors.needed+'">◆</span>' + v + ' · задания и покупки','wide');
           const symbol = k === 'transit' ? '❯❯' : '●';
           return btn('layer:' + k, tick(S.layers.includes(k)) +
             (count == null ? v : '<span style="color:'+colors[k]+'">' + symbol + '</span>' +
@@ -893,6 +920,7 @@ function previewControls() {
 }
 function action(a) {
   if (a.startsWith('scan:')) return scanAction(a.slice(5));
+  if (a.startsWith('trip:')) return tripMenu(...a.slice(5).split(':'));
   let pos = a.indexOf(':'),
     k = pos < 0 ? a : a.slice(0, pos),
     v = a.slice(pos + 1);
@@ -991,7 +1019,8 @@ function action(a) {
       layerMenu();
       break;
     case 'routing':
-      S.roads = v === 'roads';
+      S.safe = v === 'safe';
+      S.roads = v !== 'direct';
       update();
       break;
     case 'clock':
@@ -1000,8 +1029,22 @@ function action(a) {
     case 'timer':
       timerAction(v);
       break;
+    case 'needs': {
+      if (!market) return;
+      const needs = [...keepIndex(true)];
+      const here = needs.filter(([id]) => market.spots[id]?.[m.id]?.length);
+      popup('<div class="between neededList"><h3>Нужный лут</h3>' + ib('dismiss','close','Закрыть') +
+        '</div><p class="hint">Активные задания и покупки. Добавьте улучшения убежища в покупки, чтобы увидеть нужные предметы. Показаны возможные места появления вне контейнеров.</p>' +
+        cap(m.name + ' · предметов с точками ' + here.length + ' из ' + needs.length) +
+        here.map(([id,reasons]) => '<div class="row" data-a="find:' + id + ',' + m.id +
+          '"><div class="grow"><b>' + esc(market.by[id].name) + '</b><small>' +
+          esc(reasons.join(' · ')) + '</small></div>' + icon('focus',16) + '</div>').join('') +
+        btn('page:hide', 'Убежище и покупки','outlined wide spaced'),true);
+      break;
+    }
     case 'layer':
       toggle(S.layers, v);
+      if (v === 'needed' && !market && S.layers.includes(v)) send('economy');
       save();
       redraw();
       if ($('#float').innerHTML) layerMenu();
@@ -1063,6 +1106,7 @@ function action(a) {
       update();
       break;
     case 'setExit':
+      if (nextTransit()) questLog().trip = [];
       S.exit = decodeURIComponent(v);
       update();
       break;
@@ -1123,6 +1167,7 @@ function action(a) {
       break;
     case 'complete': {
       let o = plan.order[v];
+      if (!o || (o.kind !== 'room' && !myObjectives().includes(o.id))) break;
       toggle(o.kind === 'room' ? S.visited : questLog().checked, o.id);
       update();
       break;
@@ -1305,7 +1350,7 @@ function receive(msg) {
       chooseMap();
       header();
       update();
-      if (S.stars.length) send('economy');
+      if (S.stars.length || S.layers.includes('needed')) send('economy');
       break;
     case 'mapAwake':
       mapAwake = msg.active;
@@ -1410,7 +1455,9 @@ function receive(msg) {
       break;
     }
     case 'peers':
+      const oldGoals = S.includeSquad && [...squadObjectives().keys()].sort().join();
       members = msg.members;
+      if (S.includeSquad && oldGoals !== [...squadObjectives().keys()].sort().join()) requestPlan();
       if (!preview && (!S.edgePeers || !inMap(fix()?.p))) {
         follow = true;
         fitTeam();
@@ -1428,7 +1475,9 @@ function receive(msg) {
       }
       break;
     case 'windows':
+      const wasSharing = !mini && m && sharing();
       W = msg;
+      if (!mini && m && wasSharing !== sharing()) requestPlan();
       header();
       if (page === 'gear') renderPage();
       break;

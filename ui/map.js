@@ -11,6 +11,7 @@ const colors = {
   transit: '#66e5ff',
   goal: '#d1f87b',
   loot: '#ddabff',
+  needed: '#ffdb69',
   mine: '#ff665f',
   sniper: '#ffbc49',
   boss: '#cd9aff',
@@ -459,7 +460,7 @@ function marker(o, a) {
     g.lineWidth = 2;
     g.fill();
     g.stroke();
-  } else if (o.type === 'goal') {
+  } else if (o.type === 'goal' || o.type === 'needed') {
     g.rotate(Math.PI / 4);
     g.fillStyle = c;
     g.fillRect(-6, -6, 12, 12);
@@ -709,7 +710,7 @@ function paint(now) {
     }
   }
   const detail = detailLevel(a);
-  for (let type of ['spawn', 'cache', 'lock', 'exit', 'loot', 'goal'])
+  for (let type of ['spawn', 'cache', 'needed', 'lock', 'exit', 'loot', 'goal'])
     for (const o of visible)
       if (
         o.type === type &&
@@ -932,7 +933,7 @@ canvas.onpointerup = (e) => {
     const room = plan.order[+o.id.slice(1)];
     action('door:' + room.id.split('/')[1]);
   }
-  else if (o && (!mini || o.type === 'transit')) inspect(o);
+  else if (o && (!mini || o.type === 'transit' || o.type === 'needed')) inspect(o);
 };
 new ResizeObserver(() => {
   if (m && canvas.clientWidth && canvas.clientHeight && (S.autoZoom || S.view3d && S.autoYaw)) fitTeam();

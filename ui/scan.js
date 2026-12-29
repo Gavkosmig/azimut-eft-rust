@@ -2,6 +2,12 @@
 
 // The screenshot, OCR results and confirmed exits are session data, never profile fields.
 let readExits = [], scan = {}, scanSerial = 0, aliases;
+let scanRaidStart = 0;
+function beginScanRaid(at=Date.now()) {
+  scanRaidStart=at;
+  resetScan();
+  if(page==='scan') renderPage();
+}
 function resetScan() {
   scanSerial++;
   scan = {mode:'bag', lang:S.scanLang || 'ru', text:'', lines:[], hits:null,
@@ -17,12 +23,25 @@ function hasLabel(text, name) {
   const key = labelKey(name);
   return !!key && (' ' + labelKey(text) + ' ').includes(' ' + key + ' ');
 }
+function clockSeconds(text) {
+  if(!/^(?:\d{1,3}|\d{1,2}:[0-5]\d):[0-5]\d$/.test(text)) return null;
+  const n=text.split(':').reduce((total,part)=>total*60+Number(part),0);
+  return n>0 && n<=7200 ? n : null;
+}
+function readClocks(text) {
+  const tokens=text.match(/(?<![\d:])\d+(?:[ \t]*:[ \t]*\d+)+(?![\d:])/g)||[];
+  return [...new Set(tokens.map(t=>clockSeconds(t.replace(/[ \t]/g,''))).filter(Boolean))];
+}
 function readClock(text) {
-  for (const match of text.matchAll(/(?:^|[^\d:])(?:(\d{1,2})\s*:\s*)?(\d{1,2})\s*:\s*(\d{2})(?![\d:])/g)) {
-    const [,h,m,s]=match, n=Number(h||0)*3600 + Number(m)*60 + Number(s);
-    if (+s<60 && (!h || +m<60) && n>0 && n<=7200) return n;
-  }
-  return null;
+  const times=readClocks(text);
+  return times.length===1 ? times[0] : null;
+}
+function freshScanTime(at,now) {
+  return Number.isFinite(at) && at>0 && at>=scanRaidStart && at<=now && now-at<=120000;
+}
+function scanClockEnd(seconds,at,now=Date.now()) {
+  const end=at+seconds*1000;
+  return freshScanTime(at,now) && end>now ? end : 0;
 }
 function itemAliases(items) {
   const index = new Map();
@@ -83,6 +102,7 @@ function scanPage() {
   return '<div class="scanView"><section class="scanSource">' +
     '<div class="actions">' + btn('scan:latest',icon('camera',16)+'Последний PNG'+
       (shortcut && shortcut!=='Занята'?' · '+esc(shortcut):''),'primary') +
+    btn('scan:clock',icon('clock',16)+'Таймер EFT','outlined','Прочитать таймер с последнего PNG') +
     btn('scan:file', 'Открыть файл', 'outlined') +
     '<input hidden type="file" id="scanFile" accept="image/png,image/jpeg,image/webp">' +
     '<select aria-label="Язык OCR" id="scanLang">' + opt('ru','RU',scan.lang==='ru') +
@@ -176,7 +196,7 @@ function loadScanFile(file) {
   reader.onerror=()=>{if(id===scanSerial) setScanStatus('Файл недоступен.')};
   reader.readAsDataURL(file);
 }
-function loadScanImage(src,time) {
+function loadScanImage(src,time,clock=false) {
   const image=new Image(), id=++scanSerial;
   setScanStatus('Открываю снимок…',true);
   image.onerror=()=>{if(id===scanSerial) setScanStatus('Не удалось открыть снимок.')};
@@ -185,13 +205,14 @@ function loadScanImage(src,time) {
     if(image.naturalWidth*image.naturalHeight>50000000)
       return setScanStatus('Кадр больше 50 Мп. Откройте фрагмент.');
     scan.image=image;
-    scan.area=null;
-    scan.at=time || Date.now();
+    scan.clock=clock;
+    scan.area=clock ? [.65,0,.35,.25] : null;
+    scan.at=time;
     runOCR();
   };
   image.src=src;
 }
-function runOCR() {
+function runOCR(retry=false) {
   const img=scan.image;
   if(!img) return setScanStatus('Сначала откройте снимок.');
   scan.text=$('#scanText').value='';
@@ -201,20 +222,29 @@ function runOCR() {
   setScanStatus('Распознаю на компьютере…',true);
   const c=document.createElement('canvas'), [x,y,w,h]=(scan.area||[0,0,1,1])
     .map((v,i)=>v*(i%2?img.naturalHeight:img.naturalWidth));
-  const scale=Math.min(2.5,3200/Math.max(w,h));
+  scan.retry=retry;
+  const scale=Math.min(retry?1.25:2.5,3200/Math.max(w,h));
   scan.w=c.width=Math.round(w*scale);
   scan.h=c.height=Math.round(h*scale);
   const ctx=c.getContext('2d');
   ctx.filter='grayscale(100%) contrast(145%)';
-  ctx.drawImage(img,x,y,w,h,0,0,c.width,c.height);
+  if(retry) {
+    // Smooth isolated HUD digits before enlarging them for the second OCR pass.
+    const small=document.createElement('canvas');
+    small.width=Math.max(1,Math.round(img.naturalWidth/2));
+    small.height=Math.max(1,Math.round(img.naturalHeight/2));
+    small.getContext('2d').drawImage(img,0,0,small.width,small.height);
+    ctx.drawImage(small,x/2,y/2,w/2,h/2,0,0,c.width,c.height);
+  } else ctx.drawImage(img,x,y,w,h,0,0,c.width,c.height);
   send('ocr',{requestId:++scanSerial,lang:scan.lang,data:c.toDataURL('image/jpeg',.95).split(',')[1]});
 }
 function scanResponse(msg) {
   if(page!=='scan' || msg.requestId!==scanSerial) return;
   if(msg.error) return setScanStatus(msg.error);
-  if(msg.image) return loadScanImage('data:image/png;base64,'+msg.image,msg.time);
+  if(msg.image) return loadScanImage('data:image/png;base64,'+msg.image,msg.time,scan.clock);
   scan.lines=msg.lines;
   scan.text=$('#scanText').value=scan.lines.map(line=>line.map(w=>w[0]).join(' ')).join('\n');
+  if(scan.clock && !scan.retry && !readClocks(scan.text).length) return runOCR(true);
   setScanStatus(scan.text ? 'Выделите область мышью, чтобы уточнить результат.' :
     'Нет текста. Выделите область покрупнее или смените язык.');
   parseScan();
@@ -264,9 +294,9 @@ function isCompleteLine(line) {
     /(?:^|\s)(?:выполнено|завершено|completed|finished)(?:\s|$)/i.test(line);
 }
 function parseScan() {
-  if(!scan.at) scan.at=Date.now();
+  if(!scan.image && !scan.at) scan.at=Date.now();
   scan.hits=null;
-  if(readClock(scan.text)!=null || exitOptions().some(x=>x.hit)) scan.mode='hud';
+  if(scan.clock || readClocks(scan.text).length || exitOptions().some(x=>x.hit)) scan.mode='hud';
   else if(scanQuests().length) scan.mode='tasks';
   else scan.mode='bag';
   scanResults();
@@ -283,31 +313,47 @@ function scanResults() {
   else out.innerHTML=bagReview();
 }
 function exitReview() {
-  const seconds=readClock(scan.text);
+  const times=readClocks(scan.text);
   const exits=exitOptions(), side=S.side==='scav'?'Дикий':'ЧВК';
   const now=Date.now();
-  const end=seconds ? Math.min(scan.at||now,now)+seconds*1000 : 0;
-  const fresh=end>now;
+  const end=times.length===1 ? scanClockEnd(times[0],scan.at,now) : 0;
+  const choices=times.filter(t=>scanClockEnd(t,scan.at,now));
   return '<div class="between"><b>'+esc(m.name)+' · '+side+'</b>' +
-    '<input id="scanTime" aria-label="Остаток времени" maxlength="6" placeholder="ММ:СС" data-end="'+
-      (fresh?end:0)+'" value="'+(fresh?timeText(Math.ceil((end-now)/1000)):'')+'"></div>' +
-    '<small>'+(fresh?'Время скорректировано на возраст снимка. ':
-      seconds?'Старый снимок. Введите остаток вручную. ':'')+
-    'Сверьте время и выходы с игрой. Расстояние по прямой. Снимок не подтверждает, что выход открыт.</small>' +
+    '<input id="scanTime" aria-label="Остаток времени" maxlength="8" placeholder="ММ:СС" data-end="'+
+      end+'" value="'+(end?timeText(Math.ceil((end-now)/1000)):'')+'"></div>' +
+    (times.length>1 && choices.length ? '<small class="warn">Выберите таймер рейда на снимке.</small><div class="actions clockChoices">'+
+      choices.map(t=>btn('scan:pickTime:'+t,timeText(t),'outlined mono')).join('')+'</div>' : '') +
+    '<small id="scanClockHint">'+(end?'На снимке '+timeText(times[0])+'. Время с момента съёмки вычтено.':
+      choices.length?'Или введите текущий остаток вручную.':
+      times.length?'Проверьте дату и время. Нужен снимок этого рейда не старше двух минут с действующим таймером.':
+      'Выделите таймер на снимке или введите остаток вручную.')+
+    ' Сверьте с игрой перед запуском отсчёта.</small>' +
+    btn('scan:applyTime',icon('clock',16)+'Синхронизировать таймер','primary wide')+
+    '<small>Выходы проверяйте в игре. Расстояние по прямой.</small>' +
     '<div class="scanList">'+exits.map(s=>
       '<label class="row"><input type="checkbox" data-exit="'+esc(s.name)+'" '+(s.hit?'checked':'')+'><span class="grow">'+
       esc(s.name)+'<small>'+esc(s.extra)+'</small></span><small>'+(s.meters==null?'':s.meters+' м')+'</small></label>').join('')+
-    '</div>'+btn('scan:applyHud','Применить к этому рейду','primary wide spaced');
+    '</div>'+btn('scan:applyHud','Применить время и выходы','outlined wide spaced');
 }
-function applyHud() {
-  const input=$('#scanTime'), text=input.value.trim(), seconds=readClock(text);
-  if(text && (!/^\d{1,3}:[0-5]\d$/.test(text)||!seconds)) return toast('Проверьте время · ММ:СС');
+function pickScanTime(seconds) {
+  const now=Date.now(), end=scanClockEnd(seconds,scan.at,now);
+  if(!end) return toast('Сделайте новый снимок с таймером');
+  const input=$('#scanTime');
+  input.dataset.end=end;
+  input.value=timeText(Math.ceil((end-now)/1000));
+  $('#scanClockHint').textContent='Выбрано '+timeText(seconds)+'. Время с момента съёмки вычтено. Сверьте с игрой.';
+}
+function applyHud(timeOnly=false) {
+  if(scan.busy) return toast('Дождитесь распознавания');
+  const input=$('#scanTime'), text=input.value.trim(), seconds=clockSeconds(text);
+  if((timeOnly || text) && !seconds) return toast('Укажите остаток · ММ:СС или Ч:ММ:СС');
   const names=new Set([...document.querySelectorAll('[data-exit]:checked')].map(e=>e.dataset.exit));
-  const selected=exitOptions().filter(s=>names.has(s.name));
+  const selected=timeOnly ? [] : exitOptions().filter(s=>names.has(s.name));
   if(!seconds && !selected.length) return toast('Укажите время или отметьте выходы');
   if(seconds) {
-    const end=Number(input.dataset.end)||Date.now()+seconds*1000;
-    if(end<=Date.now()) return toast('Время истекло. Сверьте таймер с игрой.');
+    const now=Date.now(), end=Number(input.dataset.end)||now+seconds*1000;
+    if(end<=now || (+input.dataset.end && !freshScanTime(scan.at,now)))
+      return toast('Сделайте новый снимок или введите остаток вручную');
     raid={end,left:null};
   }
   if(selected.length) {
@@ -316,10 +362,10 @@ function applyHud() {
     S.exit=selected[0].meters==null?'':selected.sort((a,b)=>a.meters-b.meters)[0].name;
     if(!S.layers.includes('exit')) S.layers.push('exit');
   }
-  tab='route';
+  if(!timeOnly) tab='route';
   openPage('map');
   update();
-  toast('Обновлено по снимку');
+  toast(timeOnly?'Таймер синхронизирован · '+timeText(remaining()):'Обновлено по снимку');
 }
 function questReview() {
   const list=scanQuests(), log=questLog();
@@ -385,12 +431,16 @@ function bagReview() {
 }
 function scanAction(cmd) {
   const [k,v]=cmd.split(':');
-  if(k==='latest') {
+  if(k==='latest' || k==='clock') {
     if(scan.busy) return;
+    resetScan();
+    scan.clock=k==='clock';
+    if(scan.clock) scan.mode='hud';
+    renderPage();
     setScanStatus('Открываю последний снимок…',true);
     send('ocrLatest',{requestId:++scanSerial});
   } else if(k==='file') $('#scanFile').click();
-  else if(k==='full') {scan.area=null;runOCR();}
+  else if(k==='full') {scan.area=null;scan.clock=false;runOCR();}
   else if(k==='parse') {
     const text=$('#scanText').value;
     if(text!==scan.text) {
@@ -400,6 +450,8 @@ function scanAction(cmd) {
     scan.text=text;
     parseScan();
   } else if(k==='mode') {scan.mode=v;scanResults();}
+  else if(k==='pickTime') pickScanTime(+v);
+  else if(k==='applyTime') applyHud(true);
   else if(k==='applyHud') applyHud();
   else if(k==='applyTasks') applyTasks();
   else if(k==='remove') {scan.hits.splice(+v,1);scanResults();}
@@ -418,7 +470,10 @@ if(typeof document!=='undefined') {
     }
   });
   document.addEventListener('input',e=>{
-    if(e.target.id==='scanTime') e.target.dataset.end='0';
+    if(e.target.id==='scanTime') {
+      e.target.dataset.end='0';
+      $('#scanClockHint').textContent='Введите текущий остаток. Отсчёт начнётся при подтверждении.';
+    }
     if(e.target.id!=='scanAdd') return;
     const q=labelKey(e.target.value);
     $('#scanChoices').innerHTML=q.length<2?'':market.items.filter(x=>

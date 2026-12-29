@@ -13,6 +13,7 @@ $g=[System.Drawing.Graphics]::FromImage($bmp)
 $g.Clear([System.Drawing.Color]::FromArgb(20,25,25))
 $font=[System.Drawing.Font]::new('Segoe UI',30)
 $g.DrawString("ВЫХОДЫ   28:42$([Environment]::NewLine)Перекресток$([Environment]::NewLine)Трейлерный парк",$font,[System.Drawing.Brushes]::White,80,40)
+$g.DrawString("0:28:42",$font,[System.Drawing.Brushes]::White,680,38)
 $bmp.Save("$qa\QA\shots\test.png",[System.Drawing.Imaging.ImageFormat]::Png)
 $font.Dispose();$g.Dispose();$bmp.Dispose()
 (Get-Content ui/index.html -Raw).Replace('</body>','<script src="smoke.js"></script></body>')|Set-Content "$qa\ui\index.html" -Encoding utf8NoBOM
@@ -29,6 +30,42 @@ receive({event:'key',id:10});
 await wait(()=>!scan.busy && market);
 check(scan.mode==='hud' && readClock(scan.text)===1722 && document.querySelectorAll('[data-exit]:checked').length===2,'RU latest');
 await take('hud');
+openPage('map');
+action('clock');
+const previous=raid;
+$('[data-a="timer:sync"]').click();
+await wait(()=>!scan.busy);
+check(raid===previous && scan.area && +$('#scanTime').dataset.end===scan.at+1722000,'review cropped timer before applying');
+scan.text='00:14:30 02:15';
+scan.at=Date.now()-12000;
+parseScan();
+check(!$('#scanTime').value,'multiple clocks require choice');
+action('scan:applyTime');
+check(raid===previous,'empty choice leaves timer untouched');
+$('[data-a="scan:pickTime:870"]').click();
+const expected=scan.at+870000;
+check(+$('#scanTime').dataset.end===expected,'time adjusted for capture delay');
+action('scan:applyTime');
+check(page==='map' && raid.end===expected && !raid.estimated && !readExits.length,'time only');
+openPage('scan');
+scan.at=Date.now()-40000;
+scan.text='01:00';
+parseScan();
+const lastSecondsEnd=scan.at+60000;
+action('scan:applyTime');
+check(raid.end===lastSecondsEnd,'deduct age only once in the last seconds');
+openPage('scan');
+scan.at=Date.now()-100000;
+scan.text='04:00';
+parseScan();
+scan.at-=30000;
+action('scan:applyTime');
+check(page==='scan' && raid.end===lastSecondsEnd,'shot expired during review');
+$('#scanTime').value='0:05:26';
+$('#scanTime').dispatchEvent(new Event('input',{bubbles:true}));
+action('scan:applyTime');
+check(remaining()===326 && page==='map','manual time starts at confirmation');
+openPage('scan');
 const image=async(lines,lang)=>{
  const c=document.createElement('canvas');c.width=850;c.height=460;
  const ctx=c.getContext('2d');ctx.fillStyle='#19201c';ctx.fillRect(0,0,850,460);

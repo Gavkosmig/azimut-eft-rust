@@ -27,6 +27,29 @@ test('HUD clocks accept MM:SS and H:MM:SS, reject invalid values',()=>{
   assert.equal(ctx.readClock('22:68'),null);
   assert.equal(ctx.readClock('01:05:11'),3911);
 });
+test('only one distinct HUD time may fill the countdown',()=>{
+  assert.equal(ctx.readClock('00:35:12\nОтправление 02:13'),null);
+  assert.deepEqual([...ctx.readClocks('00:35:12 02:13\n35 : 12')],[2112,133]);
+  assert.equal(ctx.readClock('1 : 01 : 12\n61:12'),3672);
+  assert.equal(ctx.readClock('120:00'),7200);
+  for (const bad of ['00:00','120:01','2:00:01','1:99:20','1:2:30','3 : 09 : 20 : 37','15:\n28'])
+    assert.equal(ctx.readClock(bad),null,bad);
+});
+test('countdown uses capture time and rejects expired, old, missing and future shots',()=>{
+  const now=500000;
+  assert.equal(ctx.scanClockEnd(900,480000,now),1380000);
+  assert.equal(ctx.scanClockEnd(20,480000,now),0);
+  for (const at of [0,null,undefined,now-120001,now+1])
+    assert.equal(ctx.scanClockEnd(900,at,now),0);
+});
+test('new raid discards pending OCR and blocks shots from the previous raid',()=>{
+  Object.assign(ctx,{S:{},page:'map'});
+  const before=vm.runInContext('scanSerial',ctx);
+  ctx.beginScanRaid(900000);
+  assert.ok(vm.runInContext('scanSerial',ctx)>before);
+  assert.equal(ctx.scanClockEnd(900,899999,901000),0);
+  assert.equal(ctx.scanClockEnd(900,900000,901000),1800000);
+});
 test('match whole words with mixed Cyrillic and Latin, prefer specific quest titles',()=>{
   const text='ЗБ-1011\nСтрельба по баночкам\nРеагент. Часть 12';
   assert.ok(ctx.hasLabel(text,'ЗБ-1011'));

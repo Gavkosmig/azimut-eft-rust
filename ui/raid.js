@@ -38,7 +38,7 @@ function clockMenu() {
             ? '<small>Оценка по локации. При позднем входе или игре за Дикого сверьте остаток с EFT.</small>'
             : '') +
           '<div class="between"><label for="correction">Осталось в игре</label>' +
-          '<input id="correction" type="text" maxlength="6" placeholder="ММ:СС" value="' +
+          '<input id="correction" type="text" maxlength="8" placeholder="ММ:СС" value="' +
           timeText(remaining()) + '">' + btn('timer:correct', 'Задать', 'soft') + '</div>' +
           '<div class="actions">' +
           (remaining()
@@ -48,6 +48,8 @@ function clockMenu() {
             : '') +
           btn('timer:reset', 'Сбросить', 'outlined wide') +
           '</div>') +
+      btn('timer:sync', icon('camera',16)+'Сверить по снимку EFT', 'outlined wide spaced') +
+      '<small>Покажите таймер в игре, сделайте снимок и проверьте распознанное время.</small>' +
       cap('Эвакуация') +
       '<label class="between">Темп<select id="pace">' +
       [[1.5,'Осторожно'],[2.5,'Шагом'],[4,'Бегом']].map(([n,name]) =>
@@ -61,6 +63,10 @@ function clockMenu() {
   tickClock();
 }
 function timerAction(v) {
+  if (v === 'sync') {
+    openPage('scan');
+    return scanAction('clock');
+  }
   const now = Date.now();
   if (v === 'start') {
     const field = $('#minutes');
@@ -69,9 +75,8 @@ function timerAction(v) {
     save();
     raid = { end: now + S.minutes * 60000, left: null };
   } else if (v === 'correct') {
-    const time = /^(\d{1,3}):([0-5]\d)$/.exec($('#correction').value.trim());
-    const seconds = time && Number(time[1]) * 60 + Number(time[2]);
-    if (!seconds || seconds > 7200) return toast('Введите время от 00:01 до 120:00');
+    const seconds = clockSeconds($('#correction').value.trim());
+    if (!seconds) return toast('Введите время от 00:01 до 120:00');
     raid = raid.left !== null
       ? { end: 0, left: seconds }
       : { end: now + seconds * 1000, left: null };

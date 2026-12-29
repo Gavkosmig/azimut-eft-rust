@@ -1,4 +1,4 @@
-Азимут Rust 2.1.0 • Gavkosmig
+Азимут Rust 2.2.0 • Gavkosmig
 Original application and offline data snapshot: https://github.com/Gavkosmig/azimut-eft/tree/v1.2.0
 Location artwork and interior layers: Shebuka and contributors, https://github.com/the-hideout/tarkov-dev-svg-maps
 Rasterized and cropped in Azimut EFT, recolored at runtime. Map artwork is licensed under CC BY-NC-SA 4.0. See assets/maps/LICENSE.md, assets/maps/CREDITS.txt and assets/FloorCredits.txt.

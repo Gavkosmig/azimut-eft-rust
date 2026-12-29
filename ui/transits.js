@@ -91,6 +91,9 @@ function drawTransits(a, gates, occupied, round) {
     pins.push({x,y,id,to});
   }
   for (const {x,y,id,to} of pins) {
+    if (S.layers.includes('route') && plan.order?.at(-1)?.kind === 'transit' &&
+        plan.order.at(-1).name === 'Переход → ' + to)
+      circle(x,y,16,colors.goal,'#101917',2);
     g.fillStyle = hover === id ? '#fff' : colors.transit;
     g.strokeStyle = '#09181f';
     g.lineWidth = 2;

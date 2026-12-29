@@ -253,6 +253,21 @@ if (location.search === '?mode=0') {
         'terrain ' + loc.id,
       );
       if (!scene) break;
+      if (loc.id === 'interchange') {
+        S.start = [0,0];
+        for (const dest of ['customs','streets-of-tarkov']) {
+          S.trip = [loc.id,dest];
+          action('routing:safe');
+          const gate = nextTransit();
+          check(await waitFor(() => {
+            const last = plan.order?.at(-1);
+            return last?.kind === 'transit' && last.name.includes(gate.name) && last.path?.length > 1;
+          }), 'cropped interchange transition ' + dest);
+        }
+        S.trip = [];
+        S.start = null;
+        action('routing:roads');
+      }
       check(scene.count > 6 && gl.getError() === gl.NO_ERROR, 'mesh ' + loc.id);
       const bytes = scene.count * 16 + scene.textureBytes.reduce((a, b) => a + b, 0);
       check(bytes < 16 * 1024 * 1024, 'outdoor geometry and textures within 16 MiB ' + loc.id);
@@ -395,6 +410,8 @@ if (location.search === '?mode=0') {
     );
     action('routing:direct');
     check(await waitFor(() => !plan.order.some((o) => o.path)), 'direct mode');
+    action('routing:safe');
+    check(S.safe && S.roads && await waitFor(() => plan.order.some(o => o.path?.length > 2)), 'cautious road navigation');
     action('routing:roads');
     action('floor:First_Floor');
     await sleep(600);
@@ -461,6 +478,23 @@ if (location.search === '?mode=0') {
     openPage('loot');
     for (let i = 0; i < 30 && !market; i++) await sleep(100);
     check(market.items.length === 5462, 'prices');
+    const project = Object.values(market.projects).find(p => p.kind === 'H' &&
+      p.parts.some(x => market.spots[x.options[0]]?.[m.id]?.length));
+    check(!!project, 'mapped upgrade items');
+    if (project) {
+      S.projects.push(project.id);
+      openPage('map');
+      action('layer:needed');
+      check(visible.some(o => o.type === 'needed' && o.text.includes(project.name)), 'personal loot linked to project');
+      action('needs');
+      check(!!$('#float [data-a^="find:"]'), 'focus personal loot');
+      await snap('needed');
+      popup();
+      action('layer:needed');
+      check(!visible.some(o => o.type === 'needed'), 'hide personal loot');
+      S.projects.pop();
+      openPage('loot');
+    }
     term = 'GPU';
     renderPage();
     check($('#left').innerText.includes('Видеокарта'), 'loot');
@@ -491,6 +525,7 @@ if (location.search === '?mode=0') {
     check(!!$('[data-have]'), 'shopping');
     openPage('gear');
     check(W.logsFound && W.config.detectRaid !== false, 'local log watch enabled');
+    check(!sharing() && !!$('[data-a="shareGoals"]') && !!$('[data-a="includeSquad"]'), 'squad privacy controls');
     $('[data-a="raidConfig:toggle"]').click();
     check(await waitFor(() => W.config.detectRaid === false), 'disable raid detection');
     $('[data-a="raidConfig:toggle"]').click();
@@ -708,6 +743,7 @@ if (location.search === '?mode=0') {
     post('raidFixture');
     await waitFor(() => m.id === 'customs' && !S.start);
     check(m.id === 'customs' && !S.start && !S.visited.length && S.active.join() === savedTasks.join(), 'new raid keeps tasks and switches map');
+    check(freshScanTime(raid.end-35*60000-1000,Date.now()), 'clock accepts the first shot before log poll');
     openPage('scan');
     $('#scanText').value='ЗБ-1011\nПерекресток\n14:03';
     const savedTimer=raid;
@@ -723,6 +759,14 @@ if (location.search === '?mode=0') {
     raid=savedTimer;
     action('clearExits');
     check(!readExits.length, 'return to spawn detection');
+    openPage('scan');
+    $('#scanText').value='0:14:03  00:25';
+    action('scan:parse');
+    check(!$('#scanTime').value && !!$('[data-a="scan:pickTime:843"]'), 'ambiguous clock requires a choice');
+    action('scan:pickTime:843');
+    action('scan:applyTime');
+    check(remaining() === 843 && !readExits.length && page === 'map', 'clock sync alone preserves extracts');
+    raid=savedTimer;
     check(remaining() > 2095 && remaining() <= 2100 && raid.estimated, 'confirmed Customs raid starts estimated 35 minute clock');
     if (raid.estimated) {
       action('clock');
@@ -772,6 +816,33 @@ if (location.search === '?mode=0') {
     check(!indoors(), 'leaving footprint clears zoom');
     track = [];
     base = woods;
+    S.start = [0,0];
+    S.layers = [...new Set([...S.layers,'route','transit'])];
+    const buddy = cat.quests.flatMap(q=>q.goals).find(o => o.points.woods?.length && o.kind !== 'exit');
+    S.includeSquad = true;
+    receive({event:'peers',members:[{id:2,online:true,map:'woods',goals:[buddy.id]}]});
+    check(await waitFor(()=>plan.order?.some(o=>o.id===buddy.id)), 'peer objective in route');
+    const index = plan.order.findIndex(o=>o.id===buddy.id);
+    check(!$('#panel [data-a="complete:'+index+'"]') && !S.active.length && !sharing(), 'peer progress is read-only and sharing off');
+    action('routing:safe');
+    action('trip:open');
+    action('trip:clear');
+    action('trip:pick:terminal');
+    check($('#float .tripPath').innerText.includes('Берег'), 'connected itinerary preview');
+    await snap('journey');
+    action('trip:apply');
+    check(await waitFor(()=>plan.order?.at(-1)?.kind==='transit') && !plan.evac, 'transition replaces final extract');
+    await snap('expedition');
+    receive({event:'peers',members:[]});
+    check(await waitFor(()=>plan.order?.length===1 && plan.order[0].kind==='transit'), 'offline peer removed');
+    const next = nextTransit();
+    check(next?.name === 'Таможня' || next?.name === 'Маяк', 'directly reachable first map');
+    receive({event:'raidStart',map:questLog().trip[1],minutes:35,startedAt:Date.now()});
+    check(nextTransit()?.name==='Берег', 'advance after automatic map detection');
+    switchMap('shoreline');
+    check(nextTransit()?.name==='Терминал', 'continue after manual change');
+    switchMap('terminal');
+    check(!nextTransit() && !questLog().trip.length, 'finish on final map');
     window.confirm = ask;
     post('test', { checks, errors, metrics, complete: true });
   })()

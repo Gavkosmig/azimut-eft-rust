@@ -700,6 +700,7 @@ function preferences() {
     esc(cfg.peers) +
     '">' +
     btn('savePeers', 'Применить', 'outlined spaced') +
+    squadControls() +
     '<div id="roster">' +
     roster() +
     '</div></div>' +
@@ -730,6 +731,7 @@ function roster() {
         esc(p.ip) +
         '</b><small>' +
         esc(p.online ? mapName(p.map) || 'В сети' : 'Нет связи') +
+        (p.online && p.goals?.length ? ' · Целей ' + p.goals.length : '') +
         '</small></div>',
     )
     .join('');
@@ -849,10 +851,12 @@ function pageAction(k, v) {
     case 'project':
       toggle(S.projects, v);
       save();
+      if (S.layers.includes('needed')) redraw();
       break;
     case 'have':
       S.have[a] = Number(b);
       save();
+      if (S.layers.includes('needed')) redraw();
       break;
     case 'history':
       groupIndex = +v;
@@ -893,8 +897,23 @@ function pageAction(k, v) {
       send('config', { auto: !W.config?.auto });
       return;
     case 'savePeers':
+      delete S.shareWith;
+      delete S.seasonal.shareWith;
+      update();
       send('squad', { value: $('#peers').value.trim() });
       return;
+    case 'shareGoals':
+      if (!sharing() && (!W.config?.peers || $('#peers').value.trim() !== W.config.peers)) {
+        toast('Сначала примените адреса напарников');
+        return;
+      }
+      questLog().shareWith = sharing() ? '' : W.config.peers;
+      update();
+      break;
+    case 'includeSquad':
+      S.includeSquad = !S.includeSquad;
+      update();
+      break;
     default:
       return;
   }
@@ -994,11 +1013,13 @@ document.addEventListener('change', (e) => {
   if (el.dataset.part) {
     S.choices[el.dataset.part] = el.value;
     save();
+    if (S.layers.includes('needed')) redraw();
     renderPage();
   }
   if (el.dataset.have) {
     S.have[el.dataset.have] = Math.max(0, Math.min(+el.max, Math.floor(+el.value)));
     save();
+    if (S.layers.includes('needed')) redraw();
     renderPage();
   }
   if (el.id === 'size' || el.id === 'alpha') send('config', { [el.id]: Number(el.value) });

@@ -73,7 +73,8 @@
 #scanResults .row { cursor:pointer; padding-left: 6px; }
 #scanResults input[type=checkbox] { accent-color:var(--accent); width:17px; height:17px; flex:none; }
 #scanResults input[type=number] { width:73px; padding:6px; }
-#scanTime { width:90px; }
+#scanTime { width:106px; font-variant-numeric:tabular-nums; }
+.clockChoices { flex-wrap:wrap; gap:6px; }
 #scanAdd { width: 100%; }
 #scanChoices button { justify-content: flex-start; text-align:left; height:auto; white-space:normal; }
 .bagRow summary { font-size:13px; cursor:pointer; margin-top:6px; }

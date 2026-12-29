@@ -111,6 +111,8 @@ pub struct Catalog {
     stairs: HashMap<&'static str, Vec<Stair>>,
     #[serde(skip)]
     grid: Option<crate::roads::Grid>,
+    #[serde(skip)]
+    safe_grid: Option<crate::roads::Grid>,
     pub maps: Vec<Map>,
     quests: Vec<Quest>,
     spots: HashMap<String, Vec<Spot>>,
@@ -296,7 +298,14 @@ impl Catalog {
     pub fn map(&self, id: &str) -> Option<&Map> {
         self.maps.iter().find(|m| m.id == id)
     }
-    pub fn terrain(&mut self, id: &str, w: usize, h: usize, cells: &str) -> Option<Vec<Vec<Pt>>> {
+    pub fn terrain(
+        &mut self,
+        id: &str,
+        w: usize,
+        h: usize,
+        cells: &str,
+        zones: &str,
+    ) -> Option<Vec<Vec<Pt>>> {
         let map = self.map(id)?;
         let grid = crate::roads::Grid::new(map, w, h, cells)?;
         let spots = &self.spots[id];
@@ -339,6 +348,7 @@ impl Catalog {
             }
         }
         let paths = grid.directions(map, &starts, &hubs);
+        self.safe_grid = grid.safer(map, zones, &starts, &paths);
         self.grid = Some(grid);
         Some(paths)
     }
@@ -366,6 +376,7 @@ pub struct Request {
     floor_choices: HashMap<String, u8>,
     pub map: String,
     roads: bool,
+    safe: bool,
     active: HashSet<String>,
     done: HashSet<String>,
     checked: HashSet<String>,
@@ -376,6 +387,13 @@ pub struct Request {
     side: String,
     exit: String,
     read_exits: HashSet<String>,
+    squad_goals: HashSet<String>,
+    transit: Option<Transit>,
+}
+#[derive(Deserialize)]
+struct Transit {
+    name: String,
+    p: Pt,
 }
 #[derive(Serialize, Default)]
 struct Goal {
@@ -514,12 +532,13 @@ impl Catalog {
             }
         }
         for q in &self.quests {
-            if !r.active.contains(&q.id) || r.done.contains(&q.id) {
+            let own = r.active.contains(&q.id) && !r.done.contains(&q.id);
+            if !own && r.squad_goals.is_empty() {
                 continue;
             }
             let mut used = HashSet::new();
             for (i, g) in q.goals.iter().enumerate() {
-                if r.checked.contains(&g.id) {
+                if (!own || r.checked.contains(&g.id)) && !r.squad_goals.contains(&g.id) {
                     continue;
                 }
                 for m in &self.maps {
@@ -646,7 +665,16 @@ impl Catalog {
                     .iter()
                     .any(|g| g.points.iter().any(|&a| dist(a, s.p) < 12.))
             };
-            if let Some(s) = exits.iter().min_by_key(|s| {
+            if let Some(t) = &r.transit {
+                order.push(Goal {
+                    id: "transit".into(),
+                    kind: "transit".into(),
+                    name: format!("Переход → {}", t.name),
+                    text: "Проверьте доступность в рейде".into(),
+                    p: Some(t.p),
+                    ..Default::default()
+                });
+            } else if let Some(s) = exits.iter().min_by_key(|s| {
                 (
                     s.name != r.exit,
                     !preferred(s),
@@ -695,10 +723,12 @@ impl Catalog {
                     }
                 }
             }
-            let grid = self.grid.as_ref().filter(|g| r.roads && g.id == r.map);
+            let grid = if r.safe { &self.safe_grid } else { &self.grid }
+                .as_ref()
+                .filter(|g| r.roads && g.id == r.map);
             for (i, g) in order.iter_mut().enumerate() {
                 let (from, to) = (cursor.unwrap(), g.p.unwrap());
-                if g.kind != "exit" {
+                if !matches!(g.kind.as_str(), "exit" | "transit") {
                     g.floor = r
                         .floor_choices
                         .get(&g.id)
@@ -720,7 +750,18 @@ impl Catalog {
                 }
                 let end = g.stairs.as_ref().map_or(to, |s| s.p);
                 if let Some(grid) = grid {
-                    g.path = grid.route(map, from, end);
+                    // Both Interchange transits are just outside the cropped plan.
+                    // Keep the true endpoint for the dotted gap and distance.
+                    let dest = if g.kind == "transit" {
+                        let [l, t, r, b] = map.bounds;
+                        [
+                            end[0].clamp(l.min(r), l.max(r)),
+                            end[1].clamp(t.min(b), t.max(b)),
+                        ]
+                    } else {
+                        end
+                    };
+                    g.path = grid.route(map, from, dest);
                 }
                 g.leg = path_length(from, &g.path, end) + dist(end, to);
                 if g.kind == "exit" {
@@ -790,6 +831,47 @@ pub fn economy() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transit_outside_cropped_interchange_keeps_the_road_leg() {
+        let mut d = Catalog::load();
+        d.terrain("interchange", 10, 10, &"1".repeat(100), &"0".repeat(100))
+            .unwrap();
+        for z in [435.08, -453.65] {
+            let request = serde_json::from_value(json!({
+                "map":"interchange", "roads":true, "origin":[0.,0.],
+                "transit":{"name":"Переход","p":[280.,z]}
+            }))
+            .unwrap();
+            let p = d.plan(&request);
+            let last = &p["order"][0];
+            assert_eq!(last["p"][1], z);
+            assert!(last["path"]
+                .as_array()
+                .is_some_and(|path| path.len() > 1 && path.last() != Some(&last["p"])));
+        }
+    }
+
+    #[test]
+    fn squad_and_transit_plan() {
+        let d = Catalog::load();
+        let id = "657315df034d76585f032e01";
+        let mut r: Request = serde_json::from_value(json!({
+            "map":"ground-zero","side":"scav","origin":[10.,10.],
+            "active":[id],"checked":[format!("{id}:0")],
+            "squadGoals":[format!("{id}:0"),format!("{id}:1"),"unknown"],
+            "transit":{"name":"Улицы Таркова","p":[229.6,65.36]}
+        }))
+        .unwrap();
+        let p = d.plan(&r);
+        let order = p["order"].as_array().unwrap();
+        assert_eq!(order.len(), 3);
+        assert_eq!(order[2]["kind"], "transit");
+        assert_eq!(order[2]["p"], json!([229.6, 65.36]));
+        assert!(p["evac"].is_null());
+        r.done.insert(id.into());
+        assert_eq!(d.plan(&r)["free"], json!([]));
+        assert_eq!(d.plan(&r)["order"].as_array().unwrap().len(), 3);
+    }
     #[test]
     fn confirmed_exits_replace_spawn_guess_only_for_current_side() {
         let d = Catalog::load();
